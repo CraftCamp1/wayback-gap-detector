@@ -3246,7 +3246,9 @@ class TestCDXPaginationDB(unittest.TestCase):
                 return _json_response([["original"], ["http://b.example/"]])
 
             mock_session.get.side_effect = _route_b
-            ensure_archived_db("http://b.example/*", cache_path, workers=1)
+            ensure_archived_db(
+                "http://b.example/*", cache_path, workers=1, refresh=True
+            )
 
             conn = sqlite3.connect(cache_path)
             try:
@@ -3289,6 +3291,7 @@ class TestCDXPaginationDB(unittest.TestCase):
                 cache_path,
                 workers=1,
                 key_opts=build_key_opts(True, False),
+                refresh=True,
             )
             conn = sqlite3.connect(strict_db)
             try:
@@ -3308,7 +3311,7 @@ class TestCDXPaginationDB(unittest.TestCase):
     @patch("requests.Session")
     def test_incompatible_shape_db_rebuilds(self, mock_session_cls):
         """A cache file whose archived table has an unexpected layout is
-        rebuilt automatically instead of failing on mismatched columns."""
+        replaced with explicit --refresh instead of using mismatched columns."""
 
         def _route(url, params=None, headers=None, timeout=None):
             params = params or {}
@@ -3336,7 +3339,9 @@ class TestCDXPaginationDB(unittest.TestCase):
             conn.commit()
             conn.close()
 
-            db_path = ensure_archived_db("http://example.com/*", cache_path, workers=1)
+            db_path = ensure_archived_db(
+                "http://example.com/*", cache_path, workers=1, refresh=True
+            )
             conn = sqlite3.connect(db_path)
             try:
                 self.assertEqual(archived_columns(conn), {"key"})
@@ -4642,6 +4647,10 @@ def test_cli_case_matching_cache_profile_and_fetch_collapse(
     assert main() == 0
     requests_seen.clear()
     monkeypatch.setattr("sys.argv", argv + options)
+    if sensitive:
+        assert main() == 1
+        assert requests_seen == []
+        monkeypatch.setattr("sys.argv", argv + options + ["--refresh"])
     assert main() == 0
     assert output.read_text(encoding="utf-8").splitlines() == (
         missing if sensitive else []
@@ -4665,7 +4674,7 @@ def test_cli_case_matching_cache_profile_and_fetch_collapse(
         conn.execute("SELECT 1")
     if sensitive:
         requests_seen.clear()
-        monkeypatch.setattr("sys.argv", argv)
+        monkeypatch.setattr("sys.argv", argv + ["--refresh"])
         assert main() == 0
         fetch_requests = [p for p in requests_seen if "showNumPages" not in p]
         if fallback:
@@ -4707,7 +4716,11 @@ def test_case_sensitive_resume_requires_matching_profile(
         )
 
     monkeypatch.setattr(waygap, "_get_with_retries", request)
-    ensure_archived_db(TARGET, cache, key_opts=opts)
+    if not matching_profile:
+        with pytest.raises(CacheError, match="--refresh"):
+            ensure_archived_db(TARGET, cache, key_opts=opts)
+        assert requests_seen == []
+    ensure_archived_db(TARGET, cache, key_opts=opts, refresh=not matching_profile)
     if matching_profile:
         assert requests_seen[0]["resumeKey"] == "KEY1"
         assert "collapse" not in requests_seen[0]
@@ -5677,3 +5690,61 @@ def test_resumekey_requests_send_limit(tmp_path, resumed, options, limit):
         session.return_value.get.side_effect = route
         assert main() == 0
     assert sent == [("KEY1" if resumed else None, limit), ("KEY2", limit)]
+
+
+@pytest.mark.parametrize("completed", [False, True])
+@pytest.mark.parametrize(
+    "change", ["target", "profile", "page_size", "schema", "shape"]
+)
+def test_incompatible_cache_requires_refresh(tmp_path, monkeypatch, completed, change):
+    cache = tmp_path / "cache #?.db"
+    conn = open_db(str(cache))
+    write_meta(
+        conn,
+        {
+            **expected_meta(TARGET, {}, None),
+            "completed": str(int(completed)),
+            "mode": "resumekey",
+            "resume_key": "saved-key",
+            "resumekey_v": RESUMEKEY_FETCH_VERSION,
+        },
+    )
+    insert_urls(conn, [normalize_key("https://example.com/retained")])
+    mark_page_done(conn, 0)
+    if change == "schema":
+        write_meta(conn, {"schema_v": "old"})
+    if change == "shape":
+        conn.execute("ALTER TABLE archived RENAME COLUMN key TO url")
+        conn.commit()
+    conn.close()
+    before = cache.read_bytes()
+    session = MagicMock()
+    monkeypatch.setattr(waygap, "make_session", session)
+    monkeypatch.setattr(waygap, "get_num_pages", MagicMock(return_value=None))
+    monkeypatch.setattr(
+        waygap, "fetch_resumekey_rows", MagicMock(return_value=iter(()))
+    )
+    target = "https://other.example/*" if change == "target" else TARGET
+    opts = build_key_opts(True, False) if change == "profile" else {}
+    size = 10 if change == "page_size" else None
+    with pytest.raises(CacheError, match="--refresh"):
+        ensure_archived_db(target, str(cache), key_opts=opts, page_size=size)
+    session.assert_not_called()
+    assert cache.read_bytes() == before
+
+
+@pytest.mark.parametrize("state", ["absent", "zero-byte", "initialized"])
+def test_fresh_cache_needs_no_confirmation(tmp_path, monkeypatch, state):
+    cache = tmp_path / "cache.db"
+    if state == "zero-byte":
+        cache.touch()
+    elif state == "initialized":
+        open_db(str(cache)).close()
+    monkeypatch.setattr(waygap, "make_session", MagicMock())
+    monkeypatch.setattr(waygap, "get_num_pages", MagicMock(return_value=None))
+    monkeypatch.setattr(
+        waygap, "fetch_resumekey_rows", MagicMock(return_value=iter(()))
+    )
+    assert ensure_archived_db(TARGET, str(cache)) == str(cache)
+    with contextlib.closing(sqlite3.connect(cache)) as conn:
+        assert read_meta(conn)["completed"] == "1"

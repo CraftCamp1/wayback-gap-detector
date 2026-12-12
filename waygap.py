@@ -1406,6 +1406,26 @@ def ensure_archived_db(
         os.remove(cache_file)
 
     expected = expected_meta(target_url, key_opts or {}, page_size)
+    replacement_error = CacheError(
+        f"Cache {cache_file} has different target/settings or an incompatible format. "
+        "Use --refresh to replace it, or --cache to choose another file."
+    )
+    if os.path.exists(cache_file) and os.path.getsize(cache_file) > 0:
+        # Inspect before open_db can initialize tables or change journal settings.
+        existing = sqlite3.connect(
+            Path(cache_file).absolute().as_uri() + "?mode=ro", uri=True
+        )
+        try:
+            existing_meta = read_meta(existing)
+            columns_ok = archived_columns(existing) == {"key"}
+            matches = columns_ok and all(
+                existing_meta.get(k) == v for k, v in expected.items()
+            )
+            needs_replacement = not matches and (existing_meta or not columns_ok)
+        finally:
+            existing.close()
+        if needs_replacement:
+            raise replacement_error
     conn = open_db(cache_file)
     try:
         meta = read_meta(conn)
@@ -1450,13 +1470,7 @@ def ensure_archived_db(
                 return cache_file
 
         if not params_match and (meta or not columns_ok):
-            # Stale cache (other schema/flags/target): rebuild instead of mixing.
-            logger.info("Cache parameters changed, rebuilding cache")
-            conn.close()
-            os.remove(cache_file)
-            conn = open_db(cache_file)
-            meta = {}
-            params_match = False
+            raise replacement_error
 
         if not params_match:
             write_meta(conn, {**expected, "completed": "0"})

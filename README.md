@@ -91,8 +91,11 @@ waygap "https://example.com/blog/*" \
   --output missing.txt
 ```
 
-Completed caches are reused until you pass `--refresh`. Use `--refresh` to
-include URLs archived since the cache was built.
+Matching completed caches are reused until you pass `--refresh`. Use `--refresh` to
+include URLs archived since the cache was built. Changing `TARGET_URL`, normalization
+settings, page size, or the cache format requires `--refresh` to replace the existing
+cache. To keep it, choose another file with `--cache` instead. This also applies to
+partly fetched caches and runs from scripts; no interactive prompt is needed.
 
 For unexpected errors, add `-v` to include a traceback for troubleshooting.
 
