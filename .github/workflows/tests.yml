@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   test:
+    # Preserve the Linux check names required by branch protection.
+    name: test (${{ matrix.os == 'windows-latest' && 'Windows, ' || '' }}${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
