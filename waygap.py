@@ -1450,13 +1450,19 @@ def ensure_archived_db(
                 return cache_file
 
         if not params_match and (meta or not columns_ok):
-            # Stale cache (other schema/flags/target): rebuild instead of mixing.
-            logger.info("Cache parameters changed, rebuilding cache")
-            conn.close()
-            os.remove(cache_file)
-            conn = open_db(cache_file)
-            meta = {}
-            params_match = False
+            format_matches = columns_ok and all(
+                meta.get(k) == expected[k] for k in ("schema_v", "filter", "fl")
+            )
+            if not format_matches:
+                raise CacheError(
+                    f"Cache {cache_file} has a different format that this version cannot use. "
+                    "Use --refresh to rebuild it, or --cache to choose another file."
+                )
+            raise CacheError(
+                f"Cache {cache_file} has different settings. "
+                "Re-run with the same settings as before to reuse it. "
+                "Use --refresh to replace it, or --cache to choose another file."
+            )
 
         if not params_match:
             write_meta(conn, {**expected, "completed": "0"})
