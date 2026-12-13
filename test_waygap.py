@@ -5748,3 +5748,110 @@ def test_fresh_cache_needs_no_confirmation(tmp_path, monkeypatch, state):
     assert ensure_archived_db(TARGET, str(cache)) == str(cache)
     with contextlib.closing(sqlite3.connect(cache)) as conn:
         assert read_meta(conn)["completed"] == "1"
+
+
+def _make_hot_journal_cache(cache, *, completed=False, wrong_shape=False):
+    import subprocess
+    import sys
+
+    conn = open_db(str(cache))
+    write_meta(
+        conn,
+        {
+            **expected_meta(TARGET, {}, None),
+            "completed": str(int(completed)),
+            "mode": "resumekey",
+            "resume_key": "saved-key",
+            "resumekey_v": RESUMEKEY_FETCH_VERSION,
+        },
+    )
+    insert_urls(conn, [normalize_key("https://example.com/retained")])
+    mark_page_done(conn, 0)
+    if wrong_shape:
+        conn.execute("ALTER TABLE archived RENAME COLUMN key TO url")
+        conn.commit()
+    conn.close()
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import os, sqlite3, sys\n"
+            "c = sqlite3.connect(sys.argv[1])\n"
+            "c.execute('PRAGMA cache_size=1')\n"
+            "c.execute('BEGIN IMMEDIATE')\n"
+            "c.execute(\"UPDATE meta SET v=? WHERE k='target_url'\", ('uncommitted' * 500,))\n"
+            "c.executemany('INSERT INTO archived VALUES (?)', "
+            "[(str(i) + 'x' * 4000,) for i in range(30)])\n"
+            "os._exit(0)\n",
+            str(cache),
+        ],
+        check=True,
+    )
+
+
+@pytest.mark.parametrize("completed", [False, True])
+@pytest.mark.parametrize("mismatch", [None, "target", "shape"])
+def test_hot_journal_cache_identity_preserves_committed_progress(
+    tmp_path, monkeypatch, completed, mismatch
+):
+    cache = tmp_path / "hot #?.db"
+    _make_hot_journal_cache(cache, completed=completed, wrong_shape=mismatch == "shape")
+    journal = Path(str(cache) + "-journal")
+    before = cache.read_bytes(), journal.read_bytes()
+    with contextlib.closing(
+        sqlite3.connect(cache.absolute().as_uri() + "?mode=ro", uri=True)
+    ) as conn:
+        with pytest.raises(sqlite3.OperationalError) as error:
+            conn.execute("SELECT * FROM meta").fetchall()
+        assert error.value.sqlite_errorcode == sqlite3.SQLITE_READONLY_ROLLBACK
+    session = MagicMock()
+    fetch = MagicMock(return_value=iter(()))
+    monkeypatch.setattr(waygap, "make_session", session)
+    monkeypatch.setattr(waygap, "fetch_resumekey_rows", fetch)
+    monkeypatch.setattr(waygap, "get_num_pages", MagicMock(side_effect=AssertionError))
+    target = "https://other.example/*" if mismatch == "target" else TARGET
+    if mismatch:
+        with pytest.raises(CacheError, match="--refresh"):
+            ensure_archived_db(target, str(cache))
+        assert (cache.read_bytes(), journal.read_bytes()) == before
+        session.assert_not_called()
+    else:
+        assert ensure_archived_db(TARGET, str(cache)) == str(cache)
+        if completed:
+            session.assert_not_called()
+        else:
+            assert fetch.call_args.args[1] == "saved-key"
+    with contextlib.closing(sqlite3.connect(cache)) as conn:
+        assert read_meta(conn)["target_url"] == TARGET
+        assert conn.execute("SELECT * FROM archived").fetchall() == [
+            (normalize_key("https://example.com/retained"),)
+        ]
+        assert conn.execute("SELECT page FROM pages_done").fetchall() == [(0,)]
+
+
+@pytest.mark.parametrize("failed_copy", [1, 2])
+def test_hot_journal_copy_failure_preserves_original(
+    tmp_path, monkeypatch, failed_copy
+):
+    cache = tmp_path / "cache.db"
+    _make_hot_journal_cache(cache)
+    journal = Path(str(cache) + "-journal")
+    before = cache.read_bytes(), journal.read_bytes()
+    copyfile = shutil.copyfile
+    destinations = []
+
+    def fail_copy(source, destination):
+        destinations.append(Path(destination))
+        if len(destinations) == failed_copy:
+            raise OSError("No temporary space")
+        return copyfile(source, destination)
+
+    session = MagicMock()
+    monkeypatch.setattr(waygap.shutil, "copyfile", fail_copy)
+    monkeypatch.setattr(waygap, "make_session", session)
+    with pytest.raises(CacheError, match="left unchanged") as error:
+        ensure_archived_db(TARGET, str(cache))
+    assert "--refresh" not in str(error.value)
+    assert (cache.read_bytes(), journal.read_bytes()) == before
+    assert all(not p.parent.exists() for p in destinations)
+    session.assert_not_called()
