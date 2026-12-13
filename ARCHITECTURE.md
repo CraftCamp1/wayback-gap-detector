@@ -8,12 +8,6 @@ Matching uses [surt](https://github.com/internetarchive/surt) keys, applied with
 Pagination fetches only the `original` column (`fl=original`); the resumeKey fallback also fetches `statuscode`.
 The cache is a single SQLite `.db` file. Fetching primarily uses pagination in parallel, falling back to sequential resumeKey fetches only when pagination is unavailable or to continue a stopped sequential fetch from its saved key.
 
-Cache identity is inspected before opening the database for writes. If SQLite needs
-to roll back an interrupted write, recovery runs on a temporary copy first; only a
-compatible cache is then opened normally. Incompatible originals and their recovery
-journals remain unchanged. Crash recovery needs temporary space for a cache copy.
-
-
 There are two key modes:
 
 - **lenient (default)**: surt defaults (including `www`/`wwwN` removal, scheme dropping, path lowercasing, and query sorting/lowercasing). Pagination queries use `collapse=urlkey`.
@@ -103,8 +97,6 @@ flowchart TD
 | Function | Description |
 |---|---|
 | `_cache_error` | Builds a `CacheError` with the failed SQLite database's path and recovery guidance |
-| `_cache_identity` | Reads cache metadata and the archived-table layout |
-| `_inspect_cache_identity` | Validates the committed cache identity |
 | `ensure_archived_db` | Determines reuse/resume/rebuild and builds the DB |
 | `_store_resumekey_rows` | Stores the keys of `fetch_resumekey_rows` rows and the key to resume the fetch from |
 | `count_input_lines` | Counts total lines quickly for the `scan_input_against_db` progress bar |

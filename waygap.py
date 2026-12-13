@@ -19,7 +19,6 @@ import concurrent.futures
 import logging
 import os
 import re
-import shutil
 import socket
 import sqlite3
 import struct
@@ -463,9 +462,7 @@ def archived_columns(conn: sqlite3.Connection) -> set[str]:
     """Column names of the archived table (empty set when it does not exist)."""
     try:
         return {r[1] for r in conn.execute("PRAGMA table_info(archived);")}
-    except sqlite3.Error as error:
-        if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_READONLY_ROLLBACK:
-            raise
+    except sqlite3.Error:
         return set()
 
 
@@ -486,9 +483,7 @@ def expected_meta(
 def read_meta(conn: sqlite3.Connection) -> dict[str, str]:
     try:
         return {k: v for k, v in conn.execute("SELECT k, v FROM meta;")}
-    except sqlite3.Error as error:
-        if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_READONLY_ROLLBACK:
-            raise
+    except sqlite3.Error:
         return {}
 
 
@@ -1386,41 +1381,6 @@ def _set_resumekey_completed(
         raise _cache_error(cache_file, error, saved_key) from error
 
 
-def _cache_identity(cache_file: str) -> tuple[dict[str, str], set[str]]:
-    existing = sqlite3.connect(
-        Path(cache_file).absolute().as_uri() + "?mode=ro", uri=True
-    )
-    try:
-        return read_meta(existing), archived_columns(existing)
-    finally:
-        existing.close()
-
-
-def _inspect_cache_identity(cache_file: str) -> tuple[dict[str, str], set[str]]:
-    try:
-        return _cache_identity(cache_file)
-    except sqlite3.Error as error:
-        if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_READONLY_ROLLBACK:
-            raise
-    # Recovery writes to the database. Validate a recovered copy before allowing
-    # SQLite to touch the original, which may belong to a different target.
-    try:
-        with tempfile.TemporaryDirectory(prefix="waygap-recovery-") as directory:
-            snapshot = str(Path(directory) / "cache.db")
-            shutil.copyfile(cache_file, snapshot)
-            shutil.copyfile(cache_file + "-journal", snapshot + "-journal")
-            recovered = sqlite3.connect(snapshot)
-            try:
-                return read_meta(recovered), archived_columns(recovered)
-            finally:
-                recovered.close()
-    except (OSError, sqlite3.Error) as error:
-        raise CacheError(
-            f"Could not inspect recoverable cache {cache_file}: {error}. "
-            "The original cache and recovery journal were left unchanged."
-        ) from error
-
-
 def ensure_archived_db(
     target_url: str,
     cache_file: str,
@@ -1446,20 +1406,6 @@ def ensure_archived_db(
         os.remove(cache_file)
 
     expected = expected_meta(target_url, key_opts or {}, page_size)
-    replacement_error = CacheError(
-        f"Cache {cache_file} has different target/settings or an incompatible format. "
-        "Use --refresh to replace it, or --cache to choose another file."
-    )
-    if os.path.exists(cache_file) and os.path.getsize(cache_file) > 0:
-        # Inspect before open_db can initialize tables or change journal settings.
-        existing_meta, columns = _inspect_cache_identity(cache_file)
-        columns_ok = columns == {"key"}
-        matches = columns_ok and all(
-            existing_meta.get(k) == v for k, v in expected.items()
-        )
-        needs_replacement = not matches and (existing_meta or not columns_ok)
-        if needs_replacement:
-            raise replacement_error
     conn = open_db(cache_file)
     try:
         meta = read_meta(conn)
@@ -1504,7 +1450,19 @@ def ensure_archived_db(
                 return cache_file
 
         if not params_match and (meta or not columns_ok):
-            raise replacement_error
+            format_matches = columns_ok and all(
+                meta.get(k) == expected[k] for k in ("schema_v", "filter", "fl")
+            )
+            if not format_matches:
+                raise CacheError(
+                    f"Cache {cache_file} has a different format that this version cannot use. "
+                    "Use --refresh to rebuild it, or --cache to choose another file."
+                )
+            raise CacheError(
+                f"Cache {cache_file} has different settings. "
+                "Re-run with the same settings as before to reuse it. "
+                "Use --refresh to replace it, or --cache to choose another file."
+            )
 
         if not params_match:
             write_meta(conn, {**expected, "completed": "0"})

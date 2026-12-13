@@ -92,8 +92,7 @@ waygap "https://example.com/blog/*" \
 ```
 
 Matching completed caches are reused until you pass `--refresh`. Use `--refresh` to
-include URLs archived since the cache was built. Cache replacement also works in
-scripted runs without interactive prompts.
+include URLs archived since the cache was built.
 
 For unexpected errors, add `-v` to include a traceback for troubleshooting.
 
