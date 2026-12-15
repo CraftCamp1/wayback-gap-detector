@@ -103,7 +103,7 @@ waygap "https://example.com/blog/*" \
 `--fetch-mode` を指定しない場合は、利用可能なら pagination を使い、利用できない場合は逐次取得に切り替わります。
 大きな対象では逐次取得の方が速く、pagination のインデックスには最新の記録がまだ反映されていないことがあるため、より新しい結果が得られる場合があります（[CDX pagination API](https://github.com/internetarchive/wayback/tree/master/wayback-cdx-server#pagination-api)）。
 ただし、データのないページが長く続く所では、逐次取得が途中で止まることがあります。
-再実行しても同じ `resumeKey` で止まり続けるときは、`--refresh` を付け、`--fetch-mode sequential` を外して実行してください。pagination で最初から取り直します。
+再実行しても同じ `resumeKey` で止まり続けるときは、`--refresh` を付け、`--fetch-mode sequential` を外して実行してください。pagination で最初から取り直すため、pagination が使えない対象には使えません。
 
 ```bash
 waygap "https://example.com/blog/*" --fetch-mode sequential

@@ -106,7 +106,8 @@ latest captures ([CDX pagination API](https://github.com/internetarchive/wayback
 However, where a long run of pages returns no rows, a sequential fetch can stop
 partway. If re-running keeps stopping at the same `resumeKey`, run with
 `--refresh` and without `--fetch-mode sequential`. This fetches again from the
-beginning with pagination.
+beginning with pagination, so it does not help where pagination is not
+available.
 
 ```bash
 waygap "https://example.com/blog/*" --fetch-mode sequential
