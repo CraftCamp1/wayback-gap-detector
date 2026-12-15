@@ -27,13 +27,12 @@ flowchart TD
         META -- "match + complete" --> REUSE["Reuse cache\nno API calls"]
         META -- "mismatch" --> REFUSE["Stop without changing cache\nrequire --refresh or another --cache"]
         META -- "new cache or explicit --refresh" --> REBUILD["Build DB"]
-        META -- "match + incomplete,\nno verified saved key" --> RESUME["Resume from the page before\nthe first missing page"]
+        META -- "match + incomplete,\nno verified saved key" --> CHOOSE
         META -- "match + incomplete +\nverified saved key" --> SEQ
         REBUILD --> CHOOSE{"--fetch-mode sequential?"}
         CHOOSE -- "yes" --> SEQ
         CHOOSE -- "no" --> NUM{"get_num_pages\nshowNumPages"}
-        RESUME --> CHOOSE
-        NUM -- "page count available" --> PAR["fetch_page_rows × workers\n_fetch_pages_parallel"]
+        NUM -- "page count available:\nstart from the page before\nthe first missing page" --> PAR["fetch_page_rows × workers\n_fetch_pages_parallel"]
         NUM -- "HTTP 400 or 0 pages" --> SEQ["fetch_resumekey_rows\nsequential"]
         PAR --> NORM["_rows_to_keys\n_try_normalize_key (surt)"]
         NORM --> INS["insert_urls"]
