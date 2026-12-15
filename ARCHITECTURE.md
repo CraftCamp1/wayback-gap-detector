@@ -6,7 +6,7 @@ A CLI tool that compares a local URL list against Wayback Machine CDX API respon
 It is distributed as a Python package that installs the `waygap` command.
 Matching uses [surt](https://github.com/internetarchive/surt) keys, applied with identical settings to both the CDX `original` rows and the local URLs, and compares keys directly.
 Pagination fetches only the `original` column (`fl=original`); the resumeKey fallback also fetches `statuscode`.
-The cache is a single SQLite `.db` file. Fetching primarily uses pagination in parallel, falling back to sequential resumeKey fetches only when pagination is unavailable or to continue a stopped sequential fetch from its saved key.
+The cache is a single SQLite `.db` file. Fetching primarily uses pagination in parallel, using sequential resumeKey fetches when explicitly selected, when pagination is unavailable, or to continue a stopped sequential fetch from its saved key.
 
 There are two key modes:
 
@@ -27,11 +27,12 @@ flowchart TD
         META -- "match + complete" --> REUSE["Reuse cache\nno API calls"]
         META -- "mismatch" --> REFUSE["Stop without changing cache\nrequire --refresh or another --cache"]
         META -- "new cache or explicit --refresh" --> REBUILD["Build DB"]
-        META -- "match + incomplete,\nno verified saved key" --> RESUME["Resume from the page before\nthe first missing page"]
+        META -- "match + incomplete,\nno verified saved key" --> CHOOSE
         META -- "match + incomplete +\nverified saved key" --> SEQ
-        REBUILD --> NUM{"get_num_pages\nshowNumPages"}
-        RESUME --> NUM
-        NUM -- "page count available" --> PAR["fetch_page_rows × workers\n_fetch_pages_parallel"]
+        REBUILD --> CHOOSE{"--fetch-mode sequential?"}
+        CHOOSE -- "yes" --> SEQ
+        CHOOSE -- "no" --> NUM{"get_num_pages\nshowNumPages"}
+        NUM -- "page count available:\nresume from page checkpoints" --> PAR["fetch_page_rows × workers\n_fetch_pages_parallel"]
         NUM -- "HTTP 400 or 0 pages" --> SEQ["fetch_resumekey_rows\nsequential"]
         PAR --> NORM["_rows_to_keys\n_try_normalize_key (surt)"]
         NORM --> INS["insert_urls"]
@@ -153,3 +154,9 @@ counts every capture: with them, `limit` counts only the rows left after
 filtering, and rows go missing where a long range has few rows to return. It
 keeps the HTTP 200 rows itself, and the same URL comes back once per capture;
 the `archived` primary key keeps one key for each.
+
+### Choosing sequential fetching
+
+The fetch mode is not part of cache identity. A completed matching cache is reused
+regardless of the selected mode. Switching to sequential fetching preserves stored
+URLs and `pages_done`; only pagination reads those page checkpoints.

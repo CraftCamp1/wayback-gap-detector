@@ -62,6 +62,7 @@ For a list that spans several domains, split it into one input file per domain a
 | `--cache FILE` | `archived_cdx.db` | Cache file for CDX results (SQLite) |
 | `--refresh` | — | Ignore and rebuild the existing cache |
 | `--no-cache` | — | Use a temporary database (do not reuse or keep) |
+| `--fetch-mode sequential` | *(not set)* | Choose sequential fetching instead of pagination |
 | `--page-size N` | *(server default)* | CDX pagination page size (on web.archive.org the default is 1 zipnum block per page) |
 | `--workers N` | `2` | Parallel page fetch workers (requests are capped at one every 2.5 s across all workers) |
 | `--batch-size N` | `500` | URL lookup batch size for DB scan |
@@ -95,6 +96,24 @@ Matching completed caches are reused until you pass `--refresh`. Use `--refresh`
 include URLs archived since the cache was built.
 
 For unexpected errors, add `-v` to include a traceback for troubleshooting.
+
+### Choose how to fetch
+
+Without `--fetch-mode`, fetching uses pagination when available, with sequential
+requests as a fallback. For large targets, sequential fetching is faster and can
+return more up-to-date results, because the pagination index can lag behind the
+latest captures ([CDX pagination API](https://github.com/internetarchive/wayback/tree/master/wayback-cdx-server#pagination-api)).
+However, where a long run of pages returns no rows, a sequential fetch can stop
+partway.
+
+```bash
+waygap "https://example.com/blog/*" --fetch-mode sequential
+```
+
+Matching completed caches are reused in either mode; use `--refresh` to fetch
+again. Switching an unfinished pagination cache to sequential fetching starts
+the fetch from the beginning. `--workers` and `--page-size` apply to pagination
+only; `--limit` controls sequential chunk size.
 
 ### Resume an interrupted fetch
 

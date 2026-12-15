@@ -10,7 +10,7 @@ depend on CDX-side urlkey strings.
 
 Cache backend: SQLite (single .db file).
 Fetch strategy: pagination API (page=i) in parallel, with
-resumeKey sequential fetch as fallback.
+resumeKey sequential fetch as fallback or an explicit choice.
 """
 
 import argparse
@@ -1389,6 +1389,7 @@ def ensure_archived_db(
     page_size: int | None = None,
     workers: int = DEFAULT_WORKERS,
     refresh: bool = False,
+    fetch_mode: str | None = None,
 ) -> str:
     """Build (or reuse/resume) the SQLite archived-URL cache. Returns db path.
 
@@ -1397,6 +1398,9 @@ def ensure_archived_db(
     collapse=original, which only folds repeated captures of identical
     original spellings. The key profile is part of the cache identity.
     """
+    if fetch_mode not in {None, "sequential"}:
+        raise ValueError("fetch_mode must be sequential or None")
+
     headers = {"User-Agent": USER_AGENT}
     collapse = CDX_COLLAPSE if not key_opts else CDX_COLLAPSE_STRICT
     logger.info(f"URL key profile: {key_profile(key_opts or {})}")
@@ -1501,9 +1505,17 @@ def ensure_archived_db(
 
         # Pagination path (primary).
         session = make_session()
-        num_pages = get_num_pages(target_url, page_size, collapse, session, headers)
+        num_pages = (
+            None
+            if fetch_mode == "sequential"
+            else get_num_pages(target_url, page_size, collapse, session, headers)
+        )
         if num_pages is None or num_pages <= 0:
-            logger.info("Falling back to resumeKey sequential fetch")
+            logger.info(
+                "Using resumeKey sequential fetch"
+                if fetch_mode == "sequential"
+                else "Falling back to resumeKey sequential fetch"
+            )
             # Record the mode before fetching, so that a re-run after a stop
             # resumes from the saved key. resumekey_v marks a fetch that
             # started from the beginning with this version; a resumed run
@@ -1809,6 +1821,11 @@ examples:
         f"that are too large can miss archived URLs; default: {DEFAULT_LIMIT})",
     )
     parser.add_argument(
+        "--fetch-mode",
+        choices=("sequential",),
+        help="use sequential CDX requests instead of pagination",
+    )
+    parser.add_argument(
         "--page-size",
         dest="page_size",
         type=int,
@@ -1884,6 +1901,7 @@ examples:
             page_size=args.page_size,
             workers=args.workers,
             refresh=args.refresh,
+            fetch_mode=args.fetch_mode,
         )
 
         conn = sqlite3.connect(db_path, timeout=30.0)

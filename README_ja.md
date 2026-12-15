@@ -64,6 +64,7 @@ waygap TARGET_URL [OPTIONS]
 | `--cache FILE` | `archived_cdx.db` | CDX取得結果のキャッシュファイル（SQLite） |
 | `--refresh` | — | 既存キャッシュを無視して再構築 |
 | `--no-cache` | — | 一時DBを使用（キャッシュを再利用も保持もしない） |
+| `--fetch-mode sequential` | *(未指定)* | pagination の代わりに逐次取得を選択 |
 | `--page-size N` | *(サーバ既定値)* | CDX paginationのページサイズ（web.archive.org の既定は1ブロック/ページ） |
 | `--workers N` | `2` | 並列ページ取得のワーカー数（リクエストは全ワーカー合計で2.5秒に1回までに制限） |
 | `--batch-size N` | `500` | DB照合時のURL照会バッチサイズ |
@@ -96,6 +97,20 @@ waygap "https://example.com/blog/*" \
 設定が一致する完了済みのキャッシュは `--refresh` を指定するまで再利用されます。キャッシュ作成後にアーカイブされたURLを含めるには `--refresh` を使ってください。
 
 予期しないエラーの調査には `-v` を追加するとトレースバックも表示されます。
+
+### 取得方法の選択
+
+`--fetch-mode` を指定しない場合は、利用可能なら pagination を使い、利用できない場合は逐次取得に切り替わります。
+大きな対象では逐次取得の方が速く、pagination のインデックスには最新の記録がまだ反映されていないことがあるため、より新しい結果が得られる場合があります（[CDX pagination API](https://github.com/internetarchive/wayback/tree/master/wayback-cdx-server#pagination-api)）。
+ただし、データのないページが長く続く所では、逐次取得が途中で止まることがあります。
+
+```bash
+waygap "https://example.com/blog/*" --fetch-mode sequential
+```
+
+設定が一致する完了済みキャッシュはどちらの取得方法でも再利用されます。再取得には `--refresh` を使います。
+未完了の pagination キャッシュを逐次取得に切り替えると、先頭から取り直します。
+`--workers` と `--page-size` は pagination のみ、`--limit` は逐次取得のチャンクサイズに適用されます。
 
 ### 中断した取得の再開
 
