@@ -5,13 +5,13 @@
 A CLI tool that compares a local URL list against Wayback Machine CDX API responses to find URLs that have not been archived.
 It is distributed as a Python package that installs the `waygap` command.
 Matching uses [surt](https://github.com/internetarchive/surt) keys, applied with identical settings to both the CDX `original` rows and the local URLs, and compares keys directly.
-Only the `original` column is fetched from CDX (`fl=original`).
-The cache is a single SQLite `.db` file. Fetching uses pagination in parallel by default, falling back to sequential resumeKey fetches when pagination is unavailable. `--fetch-mode resume-key` selects sequential fetching without the page-count probe.
+Pagination fetches only the `original` column (`fl=original`); the resumeKey fallback also fetches `statuscode`.
+The cache is a single SQLite `.db` file. Fetching primarily uses pagination in parallel, using sequential resumeKey fetches when explicitly selected, when pagination is unavailable, or to continue a stopped sequential fetch from its saved key.
 
 There are two key modes:
 
-- **lenient (default)**: surt defaults (including `www`/`wwwN` removal, scheme dropping, path lowercasing, and query sorting/lowercasing). CDX queries use `collapse=urlkey`.
-- **strict** (`--no-ignore-www` / `--no-ignore-protocol` / `--no-ignore-case`): applies `host_massage=False` / `with_scheme=True` / `path_lowercase=False, query_lowercase=False`, respectively. CDX queries use `collapse=original` (folds only consecutive duplicates of the same `original` spelling; distinct variants are kept).
+- **lenient (default)**: surt defaults (including `www`/`wwwN` removal, scheme dropping, path lowercasing, and query sorting/lowercasing). Pagination queries use `collapse=urlkey`.
+- **strict** (`--no-ignore-www` / `--no-ignore-protocol` / `--no-ignore-case`): applies `host_massage=False` / `with_scheme=True` / `path_lowercase=False, query_lowercase=False`, respectively. Pagination queries use `collapse=original` (folds only consecutive duplicates of the same `original` spelling; distinct variants are kept).
 
 Page-count queries (`showNumPages`) send the same `pageSize` and `collapse` as page fetches.
 
@@ -24,15 +24,15 @@ flowchart TD
 
     subgraph FETCH["CDX fetch phase"]
         ENSURE --> META{"meta check"}
-        META -- "no --resume-key:\nmatch + complete" --> REUSE["Reuse cache\nno API calls"]
-        META -- "no --resume-key:\nmismatch" --> REBUILD["Rebuild DB"]
-        META -- "no --resume-key:\nmatch + incomplete" --> RESUME["Continue incomplete cache"]
-        META -- "--resume-key:\nverified checkpoint matches" --> SEQ
-        META -- "--resume-key:\notherwise" --> REJECT["CacheError\ncache not deleted or overwritten"]
-        REBUILD --> MODE{"fetch mode"}
-        RESUME --> MODE
-        MODE -- "resume-key" --> SEQ
-        MODE -- "auto" --> NUM{"get_num_pages\nshowNumPages"}
+        META -- "match + complete" --> REUSE["Reuse cache\nno API calls"]
+        META -- "mismatch" --> REFUSE["Stop without changing cache\nrequire --refresh or another --cache"]
+        META -- "new cache or explicit --refresh" --> REBUILD["Build DB"]
+        META -- "match + incomplete,\nno verified saved key" --> RESUME["Resume from the page before\nthe first missing page"]
+        META -- "match + incomplete +\nverified saved key" --> SEQ
+        REBUILD --> CHOOSE{"--fetch-mode sequential?"}
+        CHOOSE -- "yes" --> SEQ
+        CHOOSE -- "no" --> NUM{"get_num_pages\nshowNumPages"}
+        RESUME --> CHOOSE
         NUM -- "page count available" --> PAR["fetch_page_rows × workers\n_fetch_pages_parallel"]
         NUM -- "HTTP 400 or 0 pages" --> SEQ["fetch_resumekey_rows\nsequential"]
         PAR --> NORM["_rows_to_keys\n_try_normalize_key (surt)"]
@@ -57,19 +57,9 @@ flowchart TD
 
 | Table | Definition | Purpose |
 |---|---|---|
-| `meta` | `(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID` | Run parameters, `key_profile`, `completed` flag, `built_at` (UTC completion time), `mode`, `resume_key`, etc. Rebuilt automatically when parameters differ. `completed` is set to 1 only after the whole fetch finishes, so an interrupted fetch is never reused as complete. `built_at` is written atomically with completion, cleared when marked incomplete, and is not part of cache identity. `resume_key` is the request a stopped resumeKey fetch resumes from, which `--resume-key` must match. |
+| `meta` | `(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID` | Run parameters, `key_profile`, `completed` flag, `built_at` (UTC completion time), `mode`, `resume_key`, etc. Replacement requires explicit `--refresh` when identity parameters or the schema differ. `completed` is set to 1 only after the whole fetch finishes, so an interrupted fetch is never reused as complete. `built_at` is written atomically with completion, cleared when marked incomplete, and is not part of cache identity. `resume_key` is the request a stopped resumeKey fetch resumes from when it is run again; it counts as verified only with `mode` = `resumekey` and the current fetch version (`resumekey_v`). |
 | `archived` | `(key TEXT PRIMARY KEY) WITHOUT ROWID` | Set of surt keys only (`original` is not stored) |
 | `pages_done` | `(page INTEGER PRIMARY KEY)` | Fetched page numbers, used to resume an interrupted fetch |
-
-## Fetch mode and cache reuse
-
-Fetch mode is not part of cache identity: both protocols store the same URL
-keys. A matching completed cache is reused before choosing a protocol.
-For an incomplete cache, forced resumeKey fetching preserves stored URLs but
-clears pagination checkpoints, which cannot represent sequential progress.
-It starts from the beginning unless a verified `--resume-key` is supplied.
-`--page-size` remains a cache identity parameter; `--workers` is not part of
-cache identity. Neither option is sent by the sequential fetcher.
 
 ## Function reference
 
@@ -143,14 +133,30 @@ After the last row of each response and before the next request,
 `fetch_resumekey_rows` has `_store_resumekey_rows` store the pending rows and
 save the response's next key as `resume_key`. The saved key never runs ahead
 of the stored rows, so any stop, even a forced exit, leaves a key to resume
-from. A stopped run writes no key; `main` gets the saved key on the
-exception, so the resume hint always matches the cache. Resuming retries the
-response after the saved key; cached keys deduplicate the rows fetched again.
+from, and running the same command again continues from it without
+`showNumPages`. A stopped run writes no key; `main` picks the hint from the
+last key `_store_resumekey_rows` saved and whether a key save was in progress,
+both carried on the exception instead of read back from the cache. Resuming
+retries the response after the saved key; cached keys deduplicate the rows
+fetched again.
 
 ### Sending a resumeKey
 
 The CDX server starts the next response after the row a resumeKey names, so
 `fetch_resumekey_rows` sends each recognized key moved one second earlier by
 `_backdate_resume_key`. Only the request carries the moved key: the saved
-checkpoint and the logged `--resume-key` keep the server's key, and a manual
-resume moves the saved key when it sends it.
+checkpoint and the logged keys keep the server's key, and a resumed fetch
+moves the saved key when it sends it.
+
+### Filtering a resumeKey fetch
+
+`fetch_resumekey_rows` sends neither `filter` nor `collapse`, so that `limit`
+counts every capture: with them, `limit` counts only the rows left after
+filtering, and rows go missing where a long range has few rows to return. It
+keeps the HTTP 200 rows itself, and the same URL comes back once per capture;
+the `archived` primary key keeps one key for each.
+
+The fetch mode is not part of cache identity. A completed matching cache is reused
+regardless of the selected mode. Switching to sequential fetching preserves stored
+URLs and `pages_done`; only pagination reads those page checkpoints. A verified
+sequential resume key takes precedence over probing pagination on a later run.

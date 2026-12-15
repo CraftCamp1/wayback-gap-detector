@@ -62,13 +62,12 @@ For a list that spans several domains, split it into one input file per domain a
 | `--cache FILE` | `archived_cdx.db` | Cache file for CDX results (SQLite) |
 | `--refresh` | — | Ignore and rebuild the existing cache |
 | `--no-cache` | — | Use a temporary database (do not reuse or keep) |
-| `--fetch-mode MODE` | `auto` | Choose pagination with fallback (`auto`) or sequential fetching (`resume-key`) |
+| `--fetch-mode sequential` | *(not set)* | Choose sequential fetching instead of pagination |
 | `--page-size N` | *(server default)* | CDX pagination page size (on web.archive.org the default is 1 zipnum block per page) |
 | `--workers N` | `2` | Parallel page fetch workers (requests are capped at one every 2.5 s across all workers) |
 | `--batch-size N` | `500` | URL lookup batch size for DB scan |
 | `--output-archived [FILE]` | `archived.txt` | Also write archived URLs (the matched local input lines) to a file |
-| `--resume-key KEY` | *(none)* | Resume an interrupted `resumeKey` fetch (pagination mode resumes automatically) |
-| `--limit N` | *(server default)* | Chunk size per request for `resumeKey` sequential fetch only (pagination mode ignores it) |
+| `--limit N` | `100000` | Maximum rows per request, for `resumeKey` sequential fetch only (pagination mode ignores it). Larger values can be faster, but values that are too large can miss archived URLs (no misses found up to 500000) |
 | `--version` | — | Show the program version and exit |
 | `-v`, `--verbose` | — | Enable DEBUG-level logging |
 
@@ -93,37 +92,37 @@ waygap "https://example.com/blog/*" \
   --output missing.txt
 ```
 
-Completed caches are reused until you pass `--refresh`. Use `--refresh` to
+Matching completed caches are reused until you pass `--refresh`. Use `--refresh` to
 include URLs archived since the cache was built.
 
 For unexpected errors, add `-v` to include a traceback for troubleshooting.
 
 ### Choose how to fetch
 
-The default `--fetch-mode auto` uses pagination and falls back to sequential
-resumeKey requests when pagination is unavailable. To choose sequential
-fetching without probing pagination:
+Without `--fetch-mode`, fetching uses pagination when available, with sequential
+requests as a fallback. For large targets, sequential fetching is faster and can
+return more up-to-date results, because the pagination index can lag behind the
+latest captures ([CDX pagination API](https://github.com/internetarchive/wayback/tree/master/wayback-cdx-server#pagination-api)).
+Where pagination returns a long run of pages with no rows, sequential fetching
+can stop instead of continuing through those empty pages.
 
 ```bash
-waygap "https://example.com/blog/*" --fetch-mode resume-key
+waygap "https://example.com/blog/*" --fetch-mode sequential
 ```
 
-Completed caches with matching settings are reused in either mode. Use
-`--refresh` to fetch again. Switching an unfinished pagination cache to
-`resume-key` keeps its stored URLs and starts sequential fetching from the
-beginning. `--workers` and `--page-size` tune pagination requests only;
+Matching completed caches are reused in either mode; use `--refresh` to fetch
+again. Switching an unfinished pagination cache to sequential fetching keeps its
+stored URLs and page checkpoints, and starts sequential fetching from the
+beginning. A stopped sequential fetch resumes from its saved key when the same
+command runs again. `--workers` and `--page-size` apply to pagination only;
 `--limit` controls sequential chunk size.
 
 ### Resume an interrupted fetch
 
-Pagination mode (the default) resumes automatically: completed pages are
-recorded in the cache database, so re-running the same command continues
-where it left off. No manual cleanup is needed; use `--refresh` only when you
-want to rebuild the cache from scratch.
-
-`--resume-key` is only needed for the `resumeKey` path (chosen with `--fetch-mode resume-key` or used when the
-server does not support pagination): if a sequential run stops mid-way, use the
-`--resume-key` option that the tool logs to the same command.
+If a fetch stops partway, follow the message shown when it stops. Usually,
+re-running the same command continues where it left off, because the progress
+so far is recorded in the cache database. Use `--refresh` only when you want
+to rebuild the cache from scratch.
 
 ---
 
@@ -201,6 +200,7 @@ Issues and pull requests are welcome; please keep each PR to one logical change.
 - [nabikita3974](https://github.com/nabikita3974)
 - [abhinavrastogi2627](https://github.com/abhinavrastogi2627)
 - [imshah-id](https://github.com/imshah-id)
+- [Abdulrehman1978](https://github.com/Abdulrehman1978)
 
 ---
 

@@ -64,13 +64,12 @@ waygap TARGET_URL [OPTIONS]
 | `--cache FILE` | `archived_cdx.db` | CDX取得結果のキャッシュファイル（SQLite） |
 | `--refresh` | — | 既存キャッシュを無視して再構築 |
 | `--no-cache` | — | 一時DBを使用（キャッシュを再利用も保持もしない） |
-| `--fetch-mode MODE` | `auto` | pagination とフォールバック（`auto`）、または逐次取得（`resume-key`）を選択 |
+| `--fetch-mode sequential` | *(未指定)* | pagination の代わりに逐次取得を選択 |
 | `--page-size N` | *(サーバ既定値)* | CDX paginationのページサイズ（web.archive.org の既定は1ブロック/ページ） |
 | `--workers N` | `2` | 並列ページ取得のワーカー数（リクエストは全ワーカー合計で2.5秒に1回までに制限） |
 | `--batch-size N` | `500` | DB照合時のURL照会バッチサイズ |
 | `--output-archived [FILE]` | `archived.txt` | アーカイブ済みURL（照合された手元入力行）もファイルに書き出す |
-| `--resume-key KEY` | *(なし)* | 中断した `resumeKey` 取得を再開（paginationモードは自動再開） |
-| `--limit N` | *(サーバ 既定値)* | `resumeKey` 逐次取得専用の1リクエストあたりチャンク量（paginationモードでは無視される） |
+| `--limit N` | `100000` | `resumeKey` 逐次取得専用の、1リクエストで受け取る最大行数（paginationモードでは無視される）。大きくすると速くなることがあるが、大きくしすぎるとアーカイブ済みのURLが漏れることがある（漏れないことを確かめたのは500000まで） |
 | `--version` | — | プログラムのバージョンを表示して終了 |
 | `-v`, `--verbose` | — | DEBUGレベルのログを有効化 |
 
@@ -95,30 +94,28 @@ waygap "https://example.com/blog/*" \
   --output missing.txt
 ```
 
-完了済みのキャッシュは `--refresh` を指定するまで再利用されます。キャッシュ作成後にアーカイブされたURLを含めるには `--refresh` を使ってください。
+設定が一致する完了済みのキャッシュは `--refresh` を指定するまで再利用されます。キャッシュ作成後にアーカイブされたURLを含めるには `--refresh` を使ってください。
 
 予期しないエラーの調査には `-v` を追加するとトレースバックも表示されます。
 
-### 取得方式を選ぶ
+### 取得方法の選択
 
-既定の `--fetch-mode auto` は pagination を使い、利用できない場合は
-resumeKey による逐次取得に切り替わります。pagination を確認せずに逐次取得を選ぶには:
+`--fetch-mode` を指定しない場合は、利用可能なら pagination を使い、利用できない場合は逐次取得に切り替わります。
+大きな対象では逐次取得の方が速く、pagination のインデックスには最新の記録がまだ反映されていないことがあるため、より新しい結果が得られる場合があります（[CDX pagination API](https://github.com/internetarchive/wayback/tree/master/wayback-cdx-server#pagination-api)）。
+pagination でデータのないページが長く続く場面では、逐次取得ならそれらの空ページをたどり続けずに停止できます。
 
 ```bash
-waygap "https://example.com/blog/*" --fetch-mode resume-key
+waygap "https://example.com/blog/*" --fetch-mode sequential
 ```
 
-設定が一致する完了済みキャッシュは、どちらの方式でも再利用します。
-再取得するには `--refresh` を使ってください。未完了の pagination キャッシュを
-`resume-key` に切り替えると、保存済み URL を保持し、先頭から逐次取得します。
-`--workers` と `--page-size` は pagination のリクエストにだけ適用されます。
-`--limit` は逐次取得のチャンクサイズを指定します。
+設定が一致する完了済みキャッシュはどちらの取得方法でも再利用されます。再取得には `--refresh` を使います。
+未完了の pagination キャッシュを逐次取得に切り替えても、保存済みURLとページの進捗は保持され、逐次取得は先頭から始まります。
+逐次取得が途中で止まった場合は、同じコマンドを再実行すると保存済みキーから再開します。
+`--workers` と `--page-size` は pagination のみ、`--limit` は逐次取得のチャンクサイズに適用されます。
 
 ### 中断した取得の再開
 
-paginationモード（既定）は自動で再開します: 完了済みページはキャッシュDBに記録されるため、同じコマンドを再実行すれば続きから取得します。手動での削除は不要です。キャッシュを意図的に一から作り直したい場合のみ `--refresh` を使います。
-
-`--resume-key` が必要になるのは `resumeKey` 経路（`--fetch-mode resume-key` を指定した場合、またはサーバがpagination非対応の場合）のみです。逐次取得が途中で停止したら、ツールがログに出力する `--resume-key` オプションを同じコマンドで指定してください。
+取得が途中で止まったときは、止まったときに表示されるメッセージに従ってください。通常は、そこまでの進み具合がキャッシュDBに記録されているため、同じコマンドを再実行すれば続きから取得します。キャッシュを意図的に一から作り直したい場合のみ `--refresh` を使います。
 
 ---
 
@@ -182,6 +179,7 @@ Issueやプルリクエストは歓迎します。プルリクエストは1つ�
 - [nabikita3974](https://github.com/nabikita3974)
 - [abhinavrastogi2627](https://github.com/abhinavrastogi2627)
 - [imshah-id](https://github.com/imshah-id)
+- [Abdulrehman1978](https://github.com/Abdulrehman1978)
 
 ---
 

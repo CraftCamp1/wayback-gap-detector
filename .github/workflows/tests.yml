@@ -4,21 +4,25 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Preserve the Linux check names required by branch protection.
+    name: test (${{ matrix.os == 'windows-latest' && 'Windows, ' || '' }}${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.15"]
 
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install dependencies
@@ -26,6 +30,7 @@ jobs:
       - name: Run tests
         run: uv run pytest -v
       - name: Build and test wheel and source archives
+        if: runner.os == 'Linux'
         run: |
           uv build --no-sources
           package_smoke=$(mktemp -d)
@@ -69,7 +74,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.13"
       - name: Install dependencies
