@@ -30,6 +30,7 @@ import zlib
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import combinations
 from pathlib import Path
 from typing import Any, cast
 
@@ -1617,6 +1618,49 @@ def count_input_lines(input_file: str) -> int | None:
         return None
 
 
+def _is_case_insensitive_path(path: Path) -> bool:
+    for candidate in (path.parent, *path.parent.parents):
+        if candidate.is_dir():
+            try:
+                with tempfile.NamedTemporaryFile(
+                    dir=candidate, prefix=".waygap_case_a"
+                ) as probe:
+                    probe_path = Path(probe.name)
+                    swapped = probe_path.with_name(probe_path.name.swapcase())
+                    return probe_path.samefile(swapped)
+            except OSError:
+                return False
+    return False
+
+
+def _check_distinct_files(
+    input_file: str,
+    output_file: str | None,
+    output_archived: str | None,
+    cache_file: str | None,
+) -> None:
+    files = {
+        "--input": input_file,
+        "--output": output_file,
+        "--output-archived": output_archived,
+        "--cache": cache_file,
+    }
+    paths = [(flag, Path(path).resolve()) for flag, path in files.items() if path]
+    for (left, path), (right, other) in combinations(paths, 2):
+        try:
+            same = path.samefile(other)
+        except FileNotFoundError:
+            # Outputs and the cache may not exist yet.
+            same = path == other or (
+                str(path).casefold() == str(other).casefold()
+                and _is_case_insensitive_path(path)
+            )
+        if same:
+            raise InputFileError(
+                f"{left} and {right} refer to the same file. Choose different files."
+            )
+
+
 def scan_input_against_db(
     input_file: str,
     db_path: str,
@@ -1636,6 +1680,7 @@ def scan_input_against_db(
     """
     if not os.path.exists(input_file):
         raise InputFileError(f"Input file not found: {input_file}")
+    _check_distinct_files(input_file, output_file, output_archived, db_path)
 
     conn = sqlite3.connect(db_path, timeout=30.0)
     conn.execute("PRAGMA query_only=ON;")
@@ -1651,6 +1696,13 @@ def scan_input_against_db(
             if output_archived:
                 Path(output_archived).parent.mkdir(parents=True, exist_ok=True)
                 arch_f = open(output_archived, "w", encoding="utf-8")
+                # Two new names can differ only in case on a case-insensitive volume.
+                if out_f is not None and os.path.sameopenfile(
+                    out_f.fileno(), arch_f.fileno()
+                ):
+                    raise InputFileError(
+                        "--output and --output-archived must be different files."
+                    )
 
             total_count = 0
             not_count = 0
@@ -1882,6 +1934,13 @@ examples:
             raise InputFileError(
                 f"Cannot read input file: {args.input_file}: {e}"
             ) from e
+
+        _check_distinct_files(
+            args.input_file,
+            args.output_file,
+            args.output_archived,
+            None if args.no_cache else cache_file,
+        )
 
         if args.no_cache:
             fd, temp_db = tempfile.mkstemp(prefix="waygap_", suffix=".db")

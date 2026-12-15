@@ -2509,6 +2509,138 @@ class TestResumeKeyCache(unittest.TestCase):
         self.assertFalse(any("Unexpected error" in m for m in messages), messages)
 
 
+@pytest.mark.parametrize(
+    ("source", "options", "conflict"),
+    [
+        ("urls.txt", ["--output", "urls.txt"], "--input and --output"),
+        ("not_archived.txt", [], "--input and --output"),
+        ("archived.txt", ["--output-archived"], "--input and --output-archived"),
+        (
+            "urls.txt",
+            ["--output", "new/../both.txt", "--output-archived", "both.txt"],
+            "--output and --output-archived",
+        ),
+        ("urls.txt", ["--cache", "urls.txt", "--refresh"], "--input and --cache"),
+        ("urls.txt", ["--output", "archived_cdx.db"], "--output and --cache"),
+    ],
+    ids=[
+        "explicit",
+        "default-output",
+        "default-archived",
+        "outputs",
+        "refresh",
+        "cache",
+    ],
+)
+def test_overlapping_files_stop_before_fetch(
+    tmp_path, monkeypatch, caplog, source, options, conflict
+):
+    monkeypatch.chdir(tmp_path)
+    urls = b"https://example.com/a\nhttps://example.com/b\n"
+    Path(source).write_bytes(urls)
+    open_db("cache.db").close()
+    with (
+        patch("sys.argv", ["waygap", TARGET, "--input", source, *options]),
+        patch("waygap.ensure_archived_db", return_value="cache.db") as fetch,
+    ):
+        status = main()
+    assert Path(source).read_bytes() == urls
+    assert status == 1
+    fetch.assert_not_called()
+    assert conflict in caplog.text
+    assert set(tmp_path.iterdir()) == {tmp_path / source, tmp_path / "cache.db"}
+
+
+def test_no_cache_ignores_overlapping_cache_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("urls.txt").write_bytes(b"https://example.com/a\n")
+    open_db("cache.db").close()
+    with (
+        patch("sys.argv", ["waygap", TARGET, "--cache", "urls.txt", "--no-cache"]),
+        patch("waygap.ensure_archived_db", return_value="cache.db"),
+    ):
+        assert main() == 0
+    assert (
+        Path("not_archived.txt").read_text(encoding="utf-8")
+        == "https://example.com/a\n"
+    )
+
+
+def test_scan_rejects_hard_link_to_input(tmp_path):
+    source = tmp_path / "urls.txt"
+    source.write_bytes(b"https://example.com/a\n")
+    alias = tmp_path / "alias.txt"
+    alias.hardlink_to(source)
+    cache = str(tmp_path / "cache.db")
+    open_db(cache).close()
+
+    with pytest.raises(InputFileError, match="--input and --output-archived"):
+        scan_input_against_db(str(source), cache, output_archived=str(alias))
+    assert source.read_bytes() == b"https://example.com/a\n"
+
+
+def test_new_outputs_differing_only_in_case(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    Path("urls.txt").write_bytes(b"https://example.com/a\nhttps://example.com/b\n")
+    with contextlib.closing(open_db("cache.db")) as conn:
+        insert_urls(conn, [normalize_key("https://example.com/b")])
+
+    def scan():
+        scan_input_against_db(
+            "urls.txt", "cache.db", output_file="out.txt", output_archived="OUT.TXT"
+        )
+
+    if Path("URLS.TXT").exists():
+        with pytest.raises(InputFileError, match="--output and --output-archived"):
+            scan()
+        assert not Path("out.txt").exists()
+        assert not Path("OUT.TXT").exists()
+    else:
+        scan()
+        assert Path("out.txt").read_text(encoding="utf-8") == "https://example.com/a\n"
+        assert Path("OUT.TXT").read_text(encoding="utf-8") == "https://example.com/b\n"
+
+
+@pytest.mark.parametrize(
+    ("options", "conflict"),
+    [
+        (
+            ["--output", "out.txt", "--output-archived", "OUT.TXT"],
+            "--output and --output-archived",
+        ),
+        (["--output", "ARCHIVED_CDX.DB"], "--output and --cache"),
+    ],
+    ids=["outputs-case", "cache-case"],
+)
+def test_main_case_only_new_files_stop_before_fetch(
+    tmp_path, monkeypatch, caplog, options, conflict
+):
+    monkeypatch.chdir(tmp_path)
+    urls = b"https://example.com/a\nhttps://example.com/b\n"
+    Path("urls.txt").write_bytes(urls)
+    with contextlib.closing(open_db("cache.db")) as conn:
+        insert_urls(conn, [normalize_key("https://example.com/b")])
+
+    with (
+        patch("sys.argv", ["waygap", TARGET, "--input", "urls.txt", *options]),
+        patch("waygap.ensure_archived_db", return_value="cache.db") as fetch,
+    ):
+        status = main()
+
+    if Path("URLS.TXT").exists():
+        assert status == 1
+        fetch.assert_not_called()
+        assert conflict in caplog.text
+        assert Path("urls.txt").read_bytes() == urls
+        assert set(tmp_path.iterdir()) == {
+            tmp_path / "urls.txt",
+            tmp_path / "cache.db",
+        }
+    else:
+        assert status == 0
+        fetch.assert_called_once()
+
+
 class TestMainInputValidation(unittest.TestCase):
     """Invalid input must fail before any CDX fetch or temporary cache setup."""
 
