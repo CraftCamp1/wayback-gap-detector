@@ -32,7 +32,7 @@ flowchart TD
         REBUILD --> CHOOSE{"--fetch-mode sequential?"}
         CHOOSE -- "yes" --> SEQ
         CHOOSE -- "no" --> NUM{"get_num_pages\nshowNumPages"}
-        NUM -- "page count available:\nstart from the page before\nthe first missing page" --> PAR["fetch_page_rows × workers\n_fetch_pages_parallel"]
+        NUM -- "page count available:\nresume from page checkpoints" --> PAR["fetch_page_rows × workers\n_fetch_pages_parallel"]
         NUM -- "HTTP 400 or 0 pages" --> SEQ["fetch_resumekey_rows\nsequential"]
         PAR --> NORM["_rows_to_keys\n_try_normalize_key (surt)"]
         NORM --> INS["insert_urls"]
