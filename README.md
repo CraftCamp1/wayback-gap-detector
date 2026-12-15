@@ -104,7 +104,9 @@ requests as a fallback. For large targets, sequential fetching is faster and can
 return more up-to-date results, because the pagination index can lag behind the
 latest captures ([CDX pagination API](https://github.com/internetarchive/wayback/tree/master/wayback-cdx-server#pagination-api)).
 However, where a long run of pages returns no rows, a sequential fetch can stop
-partway.
+partway. If re-running keeps stopping at the same `resumeKey`, run with
+`--refresh` and without `--fetch-mode sequential`. This fetches again from the
+beginning with pagination.
 
 ```bash
 waygap "https://example.com/blog/*" --fetch-mode sequential
