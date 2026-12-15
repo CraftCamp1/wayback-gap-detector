@@ -103,19 +103,17 @@ Without `--fetch-mode`, fetching uses pagination when available, with sequential
 requests as a fallback. For large targets, sequential fetching is faster and can
 return more up-to-date results, because the pagination index can lag behind the
 latest captures ([CDX pagination API](https://github.com/internetarchive/wayback/tree/master/wayback-cdx-server#pagination-api)).
-Where pagination returns a long run of pages with no rows, sequential fetching
-can stop instead of continuing through those empty pages.
+However, where a long run of pages returns no rows, a sequential fetch can stop
+partway.
 
 ```bash
 waygap "https://example.com/blog/*" --fetch-mode sequential
 ```
 
 Matching completed caches are reused in either mode; use `--refresh` to fetch
-again. Switching an unfinished pagination cache to sequential fetching keeps its
-stored URLs and page checkpoints, and starts sequential fetching from the
-beginning. A stopped sequential fetch resumes from its saved key when the same
-command runs again. `--workers` and `--page-size` apply to pagination only;
-`--limit` controls sequential chunk size.
+again. Switching an unfinished pagination cache to sequential fetching starts
+the fetch from the beginning. `--workers` and `--page-size` apply to pagination
+only; `--limit` controls sequential chunk size.
 
 ### Resume an interrupted fetch
 

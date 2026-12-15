@@ -156,7 +156,8 @@ filtering, and rows go missing where a long range has few rows to return. It
 keeps the HTTP 200 rows itself, and the same URL comes back once per capture;
 the `archived` primary key keeps one key for each.
 
+### Choosing sequential fetching
+
 The fetch mode is not part of cache identity. A completed matching cache is reused
 regardless of the selected mode. Switching to sequential fetching preserves stored
-URLs and `pages_done`; only pagination reads those page checkpoints. A verified
-sequential resume key takes precedence over probing pagination on a later run.
+URLs and `pages_done`; only pagination reads those page checkpoints.
