@@ -205,6 +205,7 @@ Issues and pull requests are welcome; please keep each PR to one logical change.
 - [imshah-id](https://github.com/imshah-id)
 - [Abdulrehman1978](https://github.com/Abdulrehman1978)
 - [Yurii201811](https://github.com/Yurii201811)
+- [Moaz-Khur](https://github.com/Moaz-Khur)
 
 ---
 

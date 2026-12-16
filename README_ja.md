@@ -183,6 +183,7 @@ Issueやプルリクエストは歓迎します。プルリクエストは1つ�
 - [imshah-id](https://github.com/imshah-id)
 - [Abdulrehman1978](https://github.com/Abdulrehman1978)
 - [Yurii201811](https://github.com/Yurii201811)
+- [Moaz-Khur](https://github.com/Moaz-Khur)
 
 ---
 
