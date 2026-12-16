@@ -198,13 +198,9 @@ class ResumeKeyInterrupted(KeyboardInterrupt):
 class InputFileError(WaybackGapDetectorError):
     """Input file related errors (not found, encoding issues, etc.)"""
 
-    pass
-
 
 class OutputFileError(WaybackGapDetectorError):
     """An output file cannot be written."""
-
-    pass
 
 
 class CacheError(WaybackGapDetectorError):
@@ -260,11 +256,10 @@ def attemptIPFormats_nodns(host):
     if DECIMAL_IP.match(host):
         parts = host.split(b".")
         if len(parts) == 4 and all(
-            p.isdigit() and 0 <= int(p) <= 255 and (p == b"0" or not p.startswith(b"0"))
+            p.isdigit() and int(p) <= 255 and (p == b"0" or not p.startswith(b"0"))
             for p in parts
         ):
             return host
-        return None
     return None
 
 
@@ -370,7 +365,7 @@ def normalize_key(url: str, key_opts: dict[str, Any] | None = None) -> str:
     surt's own empty-input sentinel "-" as a defensive fallback.
     """
     opts = key_opts or {}
-    text = (url or "").strip()
+    text = url.strip()
     if not text:
         return "-"
     if opts.get("with_scheme"):
@@ -427,8 +422,7 @@ def open_db(path: str) -> sqlite3.Connection:
     """
     is_new = not os.path.exists(path) or os.path.getsize(path) == 0
     parent = os.path.dirname(os.path.abspath(path))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
+    os.makedirs(parent, exist_ok=True)
     try:
         conn = sqlite3.connect(path, timeout=30.0)
     except sqlite3.Error as error:
@@ -498,7 +492,7 @@ def read_meta(conn: sqlite3.Connection) -> dict[str, str]:
 def write_meta(conn: sqlite3.Connection, values: dict[str, str]) -> None:
     with conn:
         conn.executemany(
-            "INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?);", list(values.items())
+            "INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?);", values.items()
         )
 
 
@@ -539,32 +533,17 @@ def forget_pages_from(conn: sqlite3.Connection, page: int) -> None:
         conn.execute("DELETE FROM pages_done WHERE page >= ?;", (page,))
 
 
-def insert_urls(conn: sqlite3.Connection, keys: Iterable[str]) -> int:
-    """Bulk-insert surt keys (deduplicated by PK). Returns rows attempted."""
-    batch: list[tuple[str]] = []
-    total = 0
+def insert_urls(conn: sqlite3.Connection, keys: Iterable[str]) -> None:
+    """Bulk-insert surt keys (deduplicated by PK)."""
     with conn:
-        for k in keys:
-            batch.append((k,))
-            if len(batch) >= INSERT_CHUNK_SIZE:
-                conn.executemany(
-                    "INSERT OR IGNORE INTO archived(key) VALUES (?);",
-                    batch,
-                )
-                total += len(batch)
-                batch.clear()
-        if batch:
-            conn.executemany(
-                "INSERT OR IGNORE INTO archived(key) VALUES (?);",
-                batch,
-            )
-            total += len(batch)
-    return total
+        conn.executemany(
+            "INSERT OR IGNORE INTO archived(key) VALUES (?);",
+            ((k,) for k in keys),
+        )
 
 
 def count_archived(conn: sqlite3.Connection) -> int:
-    row = conn.execute("SELECT COUNT(*) FROM archived;").fetchone()
-    return int(row[0]) if row else 0
+    return int(conn.execute("SELECT COUNT(*) FROM archived;").fetchone()[0])
 
 
 def batch_lookup_found(conn: sqlite3.Connection, keys: list[str]) -> set[str]:
@@ -695,7 +674,6 @@ def _cdx_get(
     api_url: str,
     params: dict,
     headers: dict,
-    timeout: int,
     stop: threading.Event | None,
 ) -> requests.Response:
     """GET once through the shared limiter and return the first non-429 response.
@@ -710,7 +688,7 @@ def _cdx_get(
         _CDX_LIMITER.wait(stop)
         if stop is not None and stop.is_set():
             raise _FetchCancelled
-        response = session.get(api_url, params=params, headers=headers, timeout=timeout)
+        response = session.get(api_url, params=params, headers=headers, timeout=60)
         if stop is not None and stop.is_set():
             raise _FetchCancelled
         if response.status_code != 429:
@@ -864,7 +842,6 @@ def _get_with_retries(
     api_url: str,
     params: dict,
     headers: dict,
-    timeout: int = 60,
     stop: threading.Event | None = None,
     *,
     return_400: bool = False,
@@ -892,7 +869,7 @@ def _get_with_retries(
     last_error: Exception | None = None
     for attempt in range(len(CDX_OUTAGE_WAITS) + 1):
         try:
-            response = _cdx_get(session, api_url, params, headers, timeout, stop)
+            response = _cdx_get(session, api_url, params, headers, stop)
             # Judged on this attempt's response, before raise_for_status().
             if return_400 and response.status_code == 400:
                 return response
@@ -919,8 +896,6 @@ def _get_with_retries(
             raise CDXAPIError(
                 f"{label} request failed (max retries reached): {problem}: {detail}"
             )
-        except CDXAPIError:
-            raise
         except requests.exceptions.RequestException as e:
             if stop is not None and stop.is_set():
                 raise _FetchCancelled from e
@@ -1001,7 +976,6 @@ def _cdx_params(
     *,
     page: int | None = None,
     page_size: int | None = None,
-    resume_key: str | None = None,
     limit: int | None = None,
     collapse: str | None = None,
     status_filter: str | None = CDX_FILTER,
@@ -1029,8 +1003,6 @@ def _cdx_params(
         params["limit"] = limit
     if collapse:
         params["collapse"] = collapse
-    if resume_key:
-        params["resumeKey"] = resume_key
     return params
 
 
@@ -1080,7 +1052,7 @@ def fetch_page_rows(
         data, new_key = _split_resume_key(data)
         data = [row for row in data if row != []]
         data = _strip_header(data)
-        rows.extend([r for r in data if isinstance(r, list) and r])
+        rows.extend([r for r in data if isinstance(r, list)])
         if new_key:
             resume_key = new_key
         else:
@@ -1143,7 +1115,7 @@ def fetch_resumekey_rows(
             params["resumeKey"] = sent_key
 
         try:
-            response = _get_with_retries(session, api_url, params, headers, timeout=60)
+            response = _get_with_retries(session, api_url, params, headers)
             data = response.json()
         except CDXAPIError as e:
             raise ResumeKeyRequestError(f"CDX API fetch error: {e}", resume_key) from e
@@ -1164,7 +1136,7 @@ def fetch_resumekey_rows(
             seen_response_keys.add(new_key)
         data = _strip_header(data)
 
-        valid = [r for r in data if isinstance(r, list) and r]
+        valid = [r for r in data if isinstance(r, list)]
         for row in valid:
             if len(row) < 2 or not isinstance(row[1], str):
                 raise CDXAPIError(
@@ -1193,7 +1165,7 @@ def _rows_to_keys(rows: Iterable[list], key_opts: dict[str, Any] | None) -> list
         if not isinstance(row, list) or not row:
             continue
         original = row[0]
-        if isinstance(original, str) and original and original.strip():
+        if isinstance(original, str) and original.strip():
             key = _try_normalize_key(original, key_opts, _CDX_ROW_CONTEXT)
             if key is not None:
                 out.append(key)
@@ -1359,7 +1331,7 @@ def _store_resumekey_rows(
                 for row in rows:
                     if not isinstance(row, list) or not row:
                         continue
-                    if isinstance(row[0], str) and row[0] and row[0].strip():
+                    if isinstance(row[0], str) and row[0].strip():
                         key = _try_normalize_key(row[0], key_opts, _CDX_ROW_CONTEXT)
                         if key is not None:
                             batch.append(key)
