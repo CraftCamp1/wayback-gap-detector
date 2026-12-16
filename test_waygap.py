@@ -2890,7 +2890,11 @@ class TestMainOutputFileChecks(unittest.TestCase):
         mock_ensure.assert_not_called()
         self.mock_mkstemp.assert_not_called()
         self.assertIn(f"Cannot write output file: {output}", logs)
-        self.assertIn("File name too long", logs)
+        # The OS error text differs: "File name too long" on Linux,
+        # "[Errno 22] Invalid argument" on Windows.
+        with self.assertRaises(OSError) as ctx:
+            open(output, "x", encoding="utf-8").close()
+        self.assertIn(str(ctx.exception), logs)
         self.assertEqual(list(directory.iterdir()), [])
 
     def test_too_long_output_archived_name_is_rejected_before_fetch(self):
