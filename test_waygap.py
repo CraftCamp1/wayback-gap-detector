@@ -2790,6 +2790,87 @@ class TestMainInputValidation(unittest.TestCase):
         self.assertIn("Permission denied", "\n".join(logs.output))
 
 
+class TestMainOutputFileChecks(unittest.TestCase):
+    def _run(self, *extra: str) -> tuple[int, MagicMock, str]:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        input_file = directory / "urls.txt"
+        input_file.write_text("https://example.com/\n", encoding="utf-8")
+        with (
+            patch(
+                "sys.argv",
+                ["waygap.py", TARGET, "--input", str(input_file), *extra],
+            ),
+            patch(
+                "waygap.ensure_archived_db", side_effect=CacheError("stop")
+            ) as mock_ensure,
+            patch("waygap.tempfile.mkstemp", wraps=tempfile.mkstemp) as mock_mkstemp,
+            self.assertLogs("waygap", level="ERROR") as logs,
+        ):
+            code = main()
+        self.mock_mkstemp = mock_mkstemp
+        return code, mock_ensure, "\n".join(logs.output)
+
+    def test_output_directory_is_rejected_before_fetch(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        code, mock_ensure, logs = self._run("--output", directory, "--no-cache")
+        self.assertEqual(code, 1)
+        mock_ensure.assert_not_called()
+        self.mock_mkstemp.assert_not_called()
+        self.assertIn(f"Cannot write output file: {directory}", logs)
+
+    def test_output_archived_directory_is_rejected_before_fetch(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        output = directory / "missing.txt"
+        code, mock_ensure, logs = self._run(
+            "--output", str(output), "--output-archived", str(directory)
+        )
+        self.assertEqual(code, 1)
+        mock_ensure.assert_not_called()
+        self.assertIn(f"Cannot write output file: {directory}", logs)
+        self.assertFalse(output.exists())
+
+    def test_output_under_a_file_is_rejected_before_fetch(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (directory / "plain").write_text("", encoding="utf-8")
+        output = directory / "plain" / "sub" / "missing.txt"
+        code, mock_ensure, logs = self._run("--output", str(output))
+        self.assertEqual(code, 1)
+        mock_ensure.assert_not_called()
+        self.assertIn(f"Cannot write output file: {output}", logs)
+
+    def test_unwritable_output_is_rejected_before_fetch(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        output = directory / "locked.txt"
+        output.write_text("keep\n", encoding="utf-8")
+        real_open = open
+
+        def fake_open(file, mode="r", *args, **kwargs):
+            if isinstance(file, (str, os.PathLike)) and Path(file) == output:
+                raise PermissionError(13, "Permission denied", str(output))
+            return real_open(file, mode, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=fake_open):
+            code, mock_ensure, logs = self._run("--output", str(output))
+        self.assertEqual(code, 1)
+        mock_ensure.assert_not_called()
+        self.assertIn(f"Cannot write output file: {output}", logs)
+        self.assertIn("Permission denied", logs)
+
+    def test_writable_outputs_reach_fetch_unchanged(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        existing = directory / "existing.txt"
+        existing.write_text("previous run\n", encoding="utf-8")
+        new = directory / "new" / "nested" / "archived.txt"
+        code, mock_ensure, _ = self._run(
+            "--output", str(existing), "--output-archived", str(new)
+        )
+        self.assertEqual(code, 1)
+        mock_ensure.assert_called_once()
+        self.assertEqual(existing.read_text(encoding="utf-8"), "previous run\n")
+        self.assertFalse((directory / "new").exists())
+        self.assertEqual(sorted(p.name for p in directory.iterdir()), ["existing.txt"])
+
+
 class TestMainResumeKeyOptions(unittest.TestCase):
     @patch("waygap.ensure_archived_db")
     def test_failed_fetch_hint_matches_retained_progress(self, mock_ensure):

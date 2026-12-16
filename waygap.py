@@ -200,6 +200,12 @@ class InputFileError(WaybackGapDetectorError):
     pass
 
 
+class OutputFileError(WaybackGapDetectorError):
+    """An output file cannot be written."""
+
+    pass
+
+
 class CacheError(WaybackGapDetectorError):
     # The last key known to be saved in the cache to resume a stopped
     # resumeKey fetch from.
@@ -1649,8 +1655,10 @@ def _check_distinct_files(
     for (left, path), (right, other) in combinations(paths, 2):
         try:
             same = path.samefile(other)
-        except FileNotFoundError:
-            # Outputs and the cache may not exist yet.
+        except OSError:
+            # Outputs and the cache may not exist yet, and a path under a
+            # regular file raises NotADirectoryError rather than
+            # FileNotFoundError; check_output_writable reports that one.
             same = str(path) == str(other) or (
                 str(path).casefold() == str(other).casefold()
                 and _is_case_insensitive_path(path)
@@ -1659,6 +1667,31 @@ def _check_distinct_files(
             raise InputFileError(
                 f"{left} and {right} refer to the same file. Choose different files."
             )
+
+
+def check_output_writable(output_file: str) -> None:
+    """Raise OutputFileError if ``output_file`` cannot be opened for writing.
+
+    Runs before the CDX fetch, so it must not change an existing file or
+    leave anything behind: an existing path is opened for append and closed,
+    and for a new path a temporary file is created and removed in the nearest
+    existing directory (the scan creates missing parent directories).
+    """
+    path = Path(output_file)
+    try:
+        if os.path.lexists(path):
+            with open(path, "a", encoding="utf-8"):
+                pass
+            return
+        ancestor = path.absolute().parent
+        while not ancestor.exists() and ancestor != ancestor.parent:
+            ancestor = ancestor.parent
+        if not ancestor.is_dir():
+            raise NotADirectoryError(f"Not a directory: '{ancestor}'")
+        with tempfile.TemporaryFile(dir=ancestor):
+            pass
+    except OSError as e:
+        raise OutputFileError(f"Cannot write output file: {output_file}: {e}") from e
 
 
 def scan_input_against_db(
@@ -1942,6 +1975,10 @@ examples:
             None if args.no_cache else cache_file,
         )
 
+        for output_file in (args.output_file, args.output_archived):
+            if output_file:
+                check_output_writable(output_file)
+
         if args.no_cache:
             fd, temp_db = tempfile.mkstemp(prefix="waygap_", suffix=".db")
             os.close(fd)
@@ -2010,7 +2047,7 @@ examples:
             else:
                 logger.error("Re-run the same command to start from the beginning.")
         return 1
-    except InputFileError as e:
+    except (InputFileError, OutputFileError) as e:
         logger.error(f"{e}")
         return 1
     except sqlite3.Error as e:

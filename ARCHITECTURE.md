@@ -20,7 +20,8 @@ Page-count queries (`showNumPages`) send the same `pageSize` and `collapse` as p
 ```mermaid
 flowchart TD
     CLI["CLI arguments\nbuild_key_opts"] --> INPUT["Validate UTF-8 input and distinct files"]
-    INPUT --> ENSURE["ensure_archived_db"]
+    INPUT --> OUTPUT["Check --output and --output-archived\ncan be written"]
+    OUTPUT --> ENSURE["ensure_archived_db"]
 
     subgraph FETCH["CDX fetch phase"]
         ENSURE --> META{"meta check"}
@@ -100,6 +101,7 @@ flowchart TD
 | `_cache_error` | Builds a `CacheError` with the failed SQLite database's path and recovery guidance |
 | `ensure_archived_db` | Determines reuse/resume/rebuild and builds the DB |
 | `_store_resumekey_rows` | Stores the keys of `fetch_resumekey_rows` rows and the key to resume the fetch from |
+| `check_output_writable` | Stops the run before the fetch when an output file cannot be written |
 | `count_input_lines` | Counts total lines quickly for the `scan_input_against_db` progress bar |
 | `_check_distinct_files` | Checks that the input, outputs and cache refer to separate files |
 | `scan_input_against_db` | Streams, keys, batch-queries, and incrementally writes the input |
