@@ -2641,6 +2641,48 @@ def test_main_case_only_new_files_stop_before_fetch(
         fetch.assert_called_once()
 
 
+def test_check_distinct_files_windows_path_equality_respects_case_sensitivity(
+    monkeypatch,
+):
+    class CaseInsensitiveEqPath:
+        """Simulates WindowsPath.__eq__ (case-insensitive) for missing files."""
+
+        def __init__(self, raw: str) -> None:
+            self._raw = raw
+
+        def resolve(self) -> "CaseInsensitiveEqPath":
+            return self
+
+        def samefile(self, other: object) -> bool:
+            raise FileNotFoundError(self._raw)
+
+        def __eq__(self, other: object) -> bool:
+            if not isinstance(other, CaseInsensitiveEqPath):
+                return NotImplemented
+            return self._raw.casefold() == other._raw.casefold()
+
+        def __str__(self) -> str:
+            return self._raw
+
+    monkeypatch.setattr(waygap, "Path", CaseInsensitiveEqPath)
+
+    with patch("waygap._is_case_insensitive_path", return_value=False) as probe:
+        waygap._check_distinct_files("urls.txt", "out.txt", "OUT.TXT", None)
+    probe.assert_called_once()
+
+    with (
+        patch("waygap._is_case_insensitive_path", return_value=False),
+        pytest.raises(InputFileError, match="--output and --output-archived"),
+    ):
+        waygap._check_distinct_files("urls.txt", "out.txt", "out.txt", None)
+
+    with (
+        patch("waygap._is_case_insensitive_path", return_value=True),
+        pytest.raises(InputFileError, match="--output and --output-archived"),
+    ):
+        waygap._check_distinct_files("urls.txt", "out.txt", "OUT.TXT", None)
+
+
 class TestMainInputValidation(unittest.TestCase):
     """Invalid input must fail before any CDX fetch or temporary cache setup."""
 

@@ -1651,7 +1651,7 @@ def _check_distinct_files(
             same = path.samefile(other)
         except FileNotFoundError:
             # Outputs and the cache may not exist yet.
-            same = path == other or (
+            same = str(path) == str(other) or (
                 str(path).casefold() == str(other).casefold()
                 and _is_case_insensitive_path(path)
             )

@@ -49,7 +49,7 @@ For a list that spans several domains, split it into one input file per domain a
 
 ### Options
 
-Use separate files for the input list, each output and the cache. To check a previous result again, use `--input not_archived.txt --output remaining.txt`.
+To check a previous result again, use `--input not_archived.txt --output remaining.txt`.
 
 | Option | Default | Description |
 |--------|---------|-------------|

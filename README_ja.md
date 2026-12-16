@@ -51,7 +51,7 @@ waygap TARGET_URL [OPTIONS]
 
 ### オプション
 
-入力リスト、各出力、キャッシュにはそれぞれ別のファイルを指定してください。前回の結果を再度調べるには、`--input not_archived.txt --output remaining.txt` のように出力先を変えてください。
+前回の結果を再度調べるには、`--input not_archived.txt --output remaining.txt` のように出力先を変えてください。
 
 | オプション | 既定値 | 説明 |
 |--------|---------|-------------|
