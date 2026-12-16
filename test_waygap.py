@@ -2941,6 +2941,59 @@ class TestMainOutputFileChecks(unittest.TestCase):
         mock_ensure.assert_called_once()
         self.assertEqual(output.read_text(encoding="utf-8"), "other process\n")
 
+    def test_output_with_trailing_separator_is_rejected_before_fetch(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for output in (
+            str(directory / "results") + os.sep,
+            str(directory / "new" / "results") + os.sep,
+        ):
+            with self.subTest(output=output):
+                code, mock_ensure, logs = self._run("--output", output, "--no-cache")
+                self.assertEqual(code, 1)
+                mock_ensure.assert_not_called()
+                self.assertIn(f"Cannot write output file: {output}", logs)
+                self.assertEqual(list(directory.iterdir()), [])
+
+    def test_dangling_symlink_output_target_is_not_left_behind(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        target = directory / "target.txt"
+        link = directory / "link.txt"
+        try:
+            link.symlink_to(target)
+        except OSError as e:
+            self.skipTest(f"cannot create symlinks: {e}")
+        code, mock_ensure, _ = self._run("--output", str(link))
+        self.assertEqual(code, 1)
+        mock_ensure.assert_called_once()
+        self.assertFalse(target.exists())
+        self.assertTrue(link.is_symlink())
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs os.mkfifo")
+    def test_fifo_output_is_not_opened_before_fetch(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fifo = directory / "out.fifo"
+        os.mkfifo(fifo)
+        received: list[str] = []
+
+        def read_fifo() -> None:
+            with open(fifo, encoding="utf-8") as f:
+                received.append(f.read())
+
+        reader = threading.Thread(target=read_fifo, daemon=True)
+        reader.start()
+        code, mock_ensure, _ = self._run("--output", str(fifo))
+        self.assertEqual(code, 1)
+        mock_ensure.assert_called_once()
+        # Opening the FIFO before the fetch would have ended the reader's stream.
+        reader.join(timeout=0.5)
+        still_waiting = reader.is_alive()
+        if still_waiting:
+            with open(fifo, "w", encoding="utf-8") as f:
+                f.write("scan output\n")
+            reader.join(timeout=5)
+        self.assertTrue(still_waiting)
+        self.assertEqual(received, ["scan output\n"])
+
 
 class TestMainResumeKeyOptions(unittest.TestCase):
     @patch("waygap.ensure_archived_db")
