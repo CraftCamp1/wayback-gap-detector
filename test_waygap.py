@@ -2870,6 +2870,73 @@ class TestMainOutputFileChecks(unittest.TestCase):
         self.assertFalse((directory / "new").exists())
         self.assertEqual(sorted(p.name for p in directory.iterdir()), ["existing.txt"])
 
+    def test_new_output_in_existing_directory_is_probed_and_removed(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        output = directory / "missing.txt"
+        archived = directory / "archived.txt"
+        code, mock_ensure, _ = self._run(
+            "--output", str(output), "--output-archived", str(archived)
+        )
+        self.assertEqual(code, 1)
+        mock_ensure.assert_called_once()
+        self.assertFalse(output.exists())
+        self.assertFalse(archived.exists())
+
+    def test_too_long_output_name_is_rejected_before_fetch(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        output = directory / ("a" * 300)
+        code, mock_ensure, logs = self._run("--output", str(output), "--no-cache")
+        self.assertEqual(code, 1)
+        mock_ensure.assert_not_called()
+        self.mock_mkstemp.assert_not_called()
+        self.assertIn(f"Cannot write output file: {output}", logs)
+        self.assertIn("File name too long", logs)
+        self.assertEqual(list(directory.iterdir()), [])
+
+    def test_too_long_output_archived_name_is_rejected_before_fetch(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        output = directory / "missing.txt"
+        archived = directory / ("b" * 300)
+        code, mock_ensure, logs = self._run(
+            "--output", str(output), "--output-archived", str(archived)
+        )
+        self.assertEqual(code, 1)
+        mock_ensure.assert_not_called()
+        self.assertIn(f"Cannot write output file: {archived}", logs)
+        self.assertEqual(list(directory.iterdir()), [])
+
+    @unittest.skipIf(os.name == "nt", "POSIX permissions")
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores modes")
+    def test_output_in_read_only_directory_is_rejected_before_fetch(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        locked = directory / "locked"
+        locked.mkdir()
+        locked.chmod(0o555)
+        self.addCleanup(locked.chmod, 0o755)
+        output = locked / "missing.txt"
+        code, mock_ensure, logs = self._run("--output", str(output))
+        self.assertEqual(code, 1)
+        mock_ensure.assert_not_called()
+        self.assertIn(f"Cannot write output file: {output}", logs)
+        self.assertIn("Permission denied", logs)
+        self.assertEqual(list(locked.iterdir()), [])
+
+    def test_output_created_during_check_is_kept(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        output = directory / "raced.txt"
+        real_open = open
+
+        def fake_open(file, mode="r", *args, **kwargs):
+            if mode == "x" and Path(file) == output:
+                output.write_text("other process\n", encoding="utf-8")
+            return real_open(file, mode, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=fake_open):
+            code, mock_ensure, _ = self._run("--output", str(output))
+        self.assertEqual(code, 1)
+        mock_ensure.assert_called_once()
+        self.assertEqual(output.read_text(encoding="utf-8"), "other process\n")
+
 
 class TestMainResumeKeyOptions(unittest.TestCase):
     @patch("waygap.ensure_archived_db")

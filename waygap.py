@@ -1673,9 +1673,12 @@ def check_output_writable(output_file: str) -> None:
     """Raise OutputFileError if ``output_file`` cannot be opened for writing.
 
     Runs before the CDX fetch, so it must not change an existing file or
-    leave anything behind: an existing path is opened for append and closed,
-    and for a new path a temporary file is created and removed in the nearest
-    existing directory (the scan creates missing parent directories).
+    leave anything behind: an existing path is opened for append and closed.
+    A new path whose parent directory exists is created with exclusive mode
+    ("x"), which also rejects names the OS does not allow, and then removed
+    again. If the parent directory does not exist yet, a temporary file is
+    created and removed in the nearest existing directory (the scan creates
+    missing parent directories).
     """
     path = Path(output_file)
     try:
@@ -1683,7 +1686,20 @@ def check_output_writable(output_file: str) -> None:
             with open(path, "a", encoding="utf-8"):
                 pass
             return
-        ancestor = path.absolute().parent
+        parent = path.absolute().parent
+        if parent.is_dir():
+            try:
+                probe = open(path, "x", encoding="utf-8")
+            except FileExistsError:
+                # Created by another process after the check above; leave it.
+                with open(path, "a", encoding="utf-8"):
+                    pass
+                return
+            with probe:
+                created = os.fstat(probe.fileno())
+            _remove_probe_file(path, created)
+            return
+        ancestor = parent
         while not ancestor.exists() and ancestor != ancestor.parent:
             ancestor = ancestor.parent
         if not ancestor.is_dir():
@@ -1692,6 +1708,16 @@ def check_output_writable(output_file: str) -> None:
             pass
     except OSError as e:
         raise OutputFileError(f"Cannot write output file: {output_file}: {e}") from e
+
+
+def _remove_probe_file(path: Path, created: os.stat_result) -> None:
+    # Only remove the empty file this check created, not one that replaced it.
+    try:
+        current = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if (current.st_dev, current.st_ino) == (created.st_dev, created.st_ino):
+        path.unlink()
 
 
 def scan_input_against_db(
