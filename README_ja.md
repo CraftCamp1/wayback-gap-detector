@@ -51,6 +51,8 @@ waygap TARGET_URL [OPTIONS]
 
 ### オプション
 
+前回の結果を再度調べるには、`--input not_archived.txt --output remaining.txt` のように出力先を変えてください。
+
 | オプション | 既定値 | 説明 |
 |--------|---------|-------------|
 | `--ignore-protocol` | 有効 | `http` と `https` を同一視（既定ではスキームを含まないキーになる） |

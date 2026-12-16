@@ -19,7 +19,7 @@ Page-count queries (`showNumPages`) send the same `pageSize` and `collapse` as p
 
 ```mermaid
 flowchart TD
-    CLI["CLI arguments\nbuild_key_opts"] --> INPUT["Validate --input as UTF-8"]
+    CLI["CLI arguments\nbuild_key_opts"] --> INPUT["Validate UTF-8 input and distinct files"]
     INPUT --> ENSURE["ensure_archived_db"]
 
     subgraph FETCH["CDX fetch phase"]
@@ -101,8 +101,11 @@ flowchart TD
 | `ensure_archived_db` | Determines reuse/resume/rebuild and builds the DB |
 | `_store_resumekey_rows` | Stores the keys of `fetch_resumekey_rows` rows and the key to resume the fetch from |
 | `count_input_lines` | Counts total lines quickly for the `scan_input_against_db` progress bar |
+| `_check_distinct_files` | Checks that the input, outputs and cache refer to separate files |
 | `scan_input_against_db` | Streams, keys, batch-queries, and incrementally writes the input |
 | `main` | CLI entry point (argument parsing, `build_key_opts`, DB setup, matching, exit code) |
+
+The CLI checks for file conflicts before setting up the cache or fetching CDX data. The scan checks again before opening the outputs so it also protects direct callers and catches paths that changed during the fetch.
 
 ### Rate limiting and retries
 

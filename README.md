@@ -49,6 +49,8 @@ For a list that spans several domains, split it into one input file per domain a
 
 ### Options
 
+To check a previous result again, use `--input not_archived.txt --output remaining.txt`.
+
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--ignore-protocol` | enabled | Treat `http` and `https` as equivalent (keys are scheme-less by default) |
