@@ -493,6 +493,39 @@ class TestSplitResumeKey(unittest.TestCase):
         self.assertEqual(rows, [["original"]])
 
 
+@pytest.mark.parametrize(
+    "template",
+    [
+        pytest.param("{a}\n\n{b}\n", id="matching_total_blank_line"),
+        pytest.param(
+            "\ufeff\u3000\r\n{a}\r\n\t\r\n{b}\r\n", id="matching_total_blank_whitespace"
+        ),
+        pytest.param("{a}\n{b}\n", id="matching_total_final_newline_present"),
+        pytest.param("{a}\n{b}", id="matching_total_final_newline_absent"),
+    ],
+)
+def test_matching_progress(tmp_path: Path, template: str):
+    a, b = "https://x.example/a", "https://x.example/b"
+    source = tmp_path / "urls.txt"
+    source.write_bytes(template.format(a=a, b=b).encode("utf-8"))
+    cache = str(tmp_path / "cache.db")
+    open_db(cache).close()
+    missing = tmp_path / "missing.txt"
+    archived = tmp_path / "archived.txt"
+
+    with patch("waygap.tqdm") as progress:
+        counts = scan_input_against_db(
+            str(source), cache, output_file=str(missing), output_archived=str(archived)
+        )
+
+    assert progress.call_args.kwargs["total"] == 2
+    bar = progress.return_value.__enter__.return_value
+    assert [call.args for call in bar.update.call_args_list] == [(1,), (1,)]
+    assert counts == (2, 2, 0)
+    assert missing.read_text(encoding="utf-8").splitlines() == [a, b]
+    assert archived.read_bytes() == b""
+
+
 class TestSQLiteCache(unittest.TestCase):
     """Tests for the SQLite cache layer (keys only)."""
 

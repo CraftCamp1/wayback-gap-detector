@@ -1583,17 +1583,11 @@ def ensure_archived_db(
 
 
 def count_input_lines(input_file: str) -> int | None:
-    """Fast line count for progress bars. Returns None on failure."""
+    """Count lines as in the matching loop, or return None if the total is unknown."""
     try:
-        count = 0
-        with open(input_file, "rb") as f:
-            while True:
-                chunk = f.read(1024 * 1024)
-                if not chunk:
-                    break
-                count += chunk.count(b"\n")
-        return count
-    except OSError:
+        with open(input_file, encoding="utf-8-sig") as f:
+            return sum(1 for line in f if line.strip())
+    except (OSError, UnicodeDecodeError):
         return None
 
 
