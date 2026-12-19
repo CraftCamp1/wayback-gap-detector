@@ -1603,16 +1603,17 @@ class TestFetchPageRowsChaining(unittest.TestCase):
         )
 
     @patch("requests.Session")
-    def test_cycle_detection_breaks_without_hang(self, mock_session_cls):
+    def test_page_cycle_immediate(self, mock_session_cls):
         mock_session = mock_session_cls.return_value
-        mock_session.get.return_value = _json_response(
-            [["original"], ["http://a.example/"], [], ["SAME_KEY"]]
-        )
+        mock_session.get.side_effect = [
+            _json_response([["original"], ["http://a.example/"], [], ["SAME_KEY"]]),
+            _json_response([["original"], ["http://b.example/"], [], ["SAME_KEY"]]),
+        ]
 
-        rows = fetch_page_rows("http://example.com/*", 0, None, None, mock_session, {})
+        with self.assertRaises(CDXAPIError):
+            fetch_page_rows("http://example.com/*", 0, None, None, mock_session, {})
 
         self.assertEqual(mock_session.get.call_count, 2)
-        self.assertEqual(len(rows), 2)
 
     @patch("requests.Session")
     def test_trailing_non_url_row_is_kept(self, mock_session_cls):
@@ -1663,6 +1664,62 @@ def _drain(gen):
             items.append(next(gen))
         except StopIteration as stop:
             return items, stop.value
+
+
+def test_page_cycle_retry(tmp_path, monkeypatch, caplog, subtests):
+    input_file = tmp_path / "urls.txt"
+    output = tmp_path / "out.txt"
+    cache = tmp_path / "cache.db"
+    a, b, c, d = [f"https://x.example/{name}" for name in "abcd"]
+    input_file.write_text(f"{a}\n{d}\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "waygap",
+            "https://x.example/*",
+            "--input",
+            str(input_file),
+            "--output",
+            str(output),
+            "--cache",
+            str(cache),
+        ],
+    )
+    monkeypatch.setattr(waygap, "get_num_pages", MagicMock(return_value=1))
+    cycle = [
+        _json_response([["original"], [a], [], ["K1"]]),
+        _json_response([["original"], [b], [], ["K2"]]),
+        _json_response([["original"], [c], [], ["K1"]]),
+    ]
+    with subtests.test("cycle"):
+        with (
+            _join_new_threads(),
+            patch("requests.Session.get", side_effect=cycle) as get,
+        ):
+            assert main() == 1
+        assert get.call_count == 3
+        assert "resumeKey cycle detected within page 0, stopping" in _error_messages(
+            caplog.records
+        )
+        assert not output.exists()
+        with contextlib.closing(sqlite3.connect(cache)) as conn:
+            assert count_archived(conn) == 0
+            assert waygap.get_done_pages(conn) == set()
+            assert read_meta(conn)["completed"] == "0"
+
+    with subtests.test("retry"):
+        end = _json_response([["original"], [a], [d]])
+        with (
+            _join_new_threads(),
+            patch("requests.Session.get", side_effect=[end]) as get,
+        ):
+            assert main() == 0
+        get.assert_called_once()
+        assert get.call_args.kwargs["params"]["page"] == 0
+        with contextlib.closing(sqlite3.connect(cache)) as conn:
+            assert waygap.get_done_pages(conn) == {0}
+            assert read_meta(conn)["completed"] == "1"
+        assert output.read_bytes() == b""
 
 
 class TestFetchResumeKeyRows(unittest.TestCase):

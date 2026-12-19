@@ -1033,14 +1033,14 @@ def fetch_page_rows(
     rows: list[list] = []
     resume_key: str | None = None
     seen_keys: set[str] = set()
-    # No hard cap on chaining: safety rests on the cycle detection below
-    # (a repeated resumeKey breaks the loop) and on terminating when a
-    # response carries no resumeKey.
+    # No hard cap on chaining: only a response without a resumeKey
+    # confirms that the page is complete.
     while True:
         if resume_key:
             if resume_key in seen_keys:
-                logger.warning(f"resumeKey cycle detected within page {page}, stopping")
-                break
+                raise CDXAPIError(
+                    f"resumeKey cycle detected within page {page}, stopping"
+                )
             seen_keys.add(resume_key)
             params["resumeKey"] = resume_key
         response = _get_with_retries(session, api_url, params, headers, stop=stop)
