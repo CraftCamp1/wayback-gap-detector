@@ -1394,13 +1394,17 @@ def ensure_archived_db(
     try:
         meta = read_meta(conn)
         columns_ok = archived_columns(conn) == {"key"}
+        completed = columns_ok and is_completed(conn)
+        legacy_resumekey = (
+            meta.get("mode") == "resumekey"
+            and meta.get("resumekey_v") != RESUMEKEY_FETCH_VERSION
+        )
+        if completed and not legacy_resumekey and meta.get("page_size") is not None:
+            expected["page_size"] = meta["page_size"]
         params_match = columns_ok and all(meta.get(k) == v for k, v in expected.items())
 
-        if params_match and is_completed(conn):
-            if (
-                meta.get("mode") == "resumekey"
-                and meta.get("resumekey_v") != RESUMEKEY_FETCH_VERSION
-            ):
+        if params_match and completed:
+            if legacy_resumekey:
                 # Completed by an earlier version, which could mark an
                 # incomplete resumeKey fetch as completed.
                 logger.warning(

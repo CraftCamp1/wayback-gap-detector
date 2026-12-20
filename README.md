@@ -94,8 +94,9 @@ waygap "https://example.com/blog/*" \
   --output missing.txt
 ```
 
-Matching completed caches are reused until you pass `--refresh`. Use `--refresh` to
-include URLs archived since the cache was built.
+Use the same cache to check another list against the archived URLs you already
+fetched for the same target URL and matching settings. Use `--refresh` to
+include URLs archived since the last fetch.
 
 For unexpected errors, add `-v` to include a traceback for troubleshooting.
 
@@ -115,9 +116,10 @@ available.
 waygap "https://example.com/blog/*" --fetch-mode sequential
 ```
 
-Matching completed caches are reused in either mode; use `--refresh` to fetch
-again. Switching an unfinished pagination cache to sequential fetching starts
-the fetch from the beginning. `--workers` and `--page-size` apply to pagination
+Once pagination or a sequential fetch with the current version of waygap
+finishes, you can reuse the results even if you change `--fetch-mode` or
+`--page-size`. Switching an unfinished pagination cache to sequential fetching
+starts the fetch from the beginning. `--workers` and `--page-size` apply to pagination
 only; `--limit` controls sequential chunk size.
 
 ### Resume an interrupted fetch

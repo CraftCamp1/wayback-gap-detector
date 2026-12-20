@@ -5541,12 +5541,12 @@ def _resumekey_route(responses):
     return get
 
 
-def _run_resumekey_cli(tmp_path, monkeypatch, get, *options, cache=None):
+def _run_resumekey_cli(tmp_path, monkeypatch, get, *options, cache=None, urls=(_P[0],)):
     session = MagicMock()
     session.get.side_effect = get
     monkeypatch.setattr("requests.Session", MagicMock(return_value=session))
     input_file = tmp_path / "urls.txt"
-    input_file.write_text(_P[0] + "\n", encoding="utf-8")
+    input_file.write_text("\n".join(urls) + "\n", encoding="utf-8")
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -6325,11 +6325,74 @@ def test_resumekey_requests_send_limit(tmp_path, resumed, options, limit):
     assert sent == [("KEY1" if resumed else None, limit), ("KEY2", limit)]
 
 
+@pytest.mark.parametrize("mode", ["pagination", "resumekey"])
+@pytest.mark.parametrize(("saved", "requested"), [(None, 5), (5, None), (5, 10)])
+def test_completed_cache_ignores_page_size(
+    tmp_path, monkeypatch, mode, saved, requested
+):
+    cache = tmp_path / "cache.db"
+    with contextlib.closing(open_db(str(cache))) as conn:
+        write_meta(conn, {**expected_meta(TARGET, {}, saved), "mode": mode})
+        if mode == "resumekey":
+            write_meta(conn, {"resumekey_v": RESUMEKEY_FETCH_VERSION})
+        else:
+            mark_page_done(conn, 0)
+        insert_urls(conn, [normalize_key(_P[0])])
+        waygap.set_completed(conn)
+    before = cache.read_bytes()
+    options = [] if requested is None else ["--page-size", str(requested)]
+    get = MagicMock()
+    assert _run_resumekey_cli(tmp_path, monkeypatch, get, *options, urls=_P[:2]) == 0
+    get.assert_not_called()
+    output = (tmp_path / "not_archived.txt").read_text(encoding="utf-8")
+    assert output.splitlines() == [_P[1]]
+    assert cache.read_bytes() == before
+
+
+@pytest.mark.parametrize("has_pages", [False, True])
+@pytest.mark.parametrize(
+    ("mode", "completed", "version"),
+    [
+        ("pagination", False, None),
+        ("resumekey", False, RESUMEKEY_FETCH_VERSION),
+        ("resumekey", True, "old"),
+        ("resumekey", True, None),
+    ],
+)
+def test_page_size_mismatch_blocks_fetch(
+    tmp_path, monkeypatch, caplog, has_pages, mode, completed, version
+):
+    cache = tmp_path / "cache.db"
+    with contextlib.closing(open_db(str(cache))) as conn:
+        write_meta(
+            conn,
+            {
+                **expected_meta(TARGET, {}, 5),
+                "mode": mode,
+                "completed": str(int(completed)),
+            },
+        )
+        if version is not None:
+            write_meta(conn, {"resumekey_v": version})
+        if has_pages:
+            mark_page_done(conn, 0)
+        insert_urls(conn, [normalize_key(_P[0])])
+    before = cache.read_bytes()
+    get = MagicMock()
+    assert _run_resumekey_cli(tmp_path, monkeypatch, get, "--page-size", "10") == 1
+    assert "different settings" in caplog.text
+    get.assert_not_called()
+    assert cache.read_bytes() == before
+
+
 @pytest.mark.parametrize("completed", [False, True])
 @pytest.mark.parametrize(
-    "change", ["target", "profile", "page_size", "schema", "filter", "fl", "shape"]
+    "change", ["target", "profile", "missing_size", "schema", "filter", "fl", "shape"]
 )
-def test_incompatible_cache_requires_refresh(tmp_path, monkeypatch, completed, change):
+@pytest.mark.parametrize("size", [None, 10])
+def test_incompatible_cache_requires_refresh(
+    tmp_path, monkeypatch, completed, change, size
+):
     cache = tmp_path / "cache.db"
     conn = open_db(str(cache))
     write_meta(
@@ -6346,6 +6409,9 @@ def test_incompatible_cache_requires_refresh(tmp_path, monkeypatch, completed, c
     mark_page_done(conn, 0)
     if change in {"schema", "filter", "fl"}:
         write_meta(conn, {"schema_v" if change == "schema" else change: "old"})
+    if change == "missing_size":
+        with conn:
+            conn.execute("DELETE FROM meta WHERE k='page_size'")
     if change == "shape":
         conn.execute("ALTER TABLE archived RENAME COLUMN key TO url")
         conn.commit()
@@ -6359,11 +6425,10 @@ def test_incompatible_cache_requires_refresh(tmp_path, monkeypatch, completed, c
     )
     target = "https://other.example/*" if change == "target" else TARGET
     opts = build_key_opts(True, False) if change == "profile" else {}
-    size = 10 if change == "page_size" else None
     with pytest.raises(CacheError, match="--refresh") as error:
         ensure_archived_db(target, str(cache), key_opts=opts, page_size=size)
     message = str(error.value)
-    if change in {"target", "profile", "page_size"}:
+    if change in {"target", "profile", "missing_size"}:
         assert "different settings" in message
         assert message.index("same settings") < message.index("--refresh")
     else:
