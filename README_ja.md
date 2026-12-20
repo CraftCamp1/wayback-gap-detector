@@ -96,7 +96,8 @@ waygap "https://example.com/blog/*" \
   --output missing.txt
 ```
 
-設定が一致する完了済みのキャッシュは `--refresh` を指定するまで再利用されます。キャッシュ作成後にアーカイブされたURLを含めるには `--refresh` を使ってください。
+同じ対象URLと照合設定で別のリストを調べるときも、同じキャッシュを指定すれば取得済みの一覧を再利用できます。
+前回の取得後にアーカイブされたURLも含めるには、`--refresh` を付けて一覧を取得し直してください。
 
 予期しないエラーの調査には `-v` を追加するとトレースバックも表示されます。
 
@@ -111,7 +112,7 @@ waygap "https://example.com/blog/*" \
 waygap "https://example.com/blog/*" --fetch-mode sequential
 ```
 
-設定が一致する完了済みキャッシュはどちらの取得方法でも再利用されます。再取得には `--refresh` を使います。
+pagination または現行版の逐次取得が完了していれば、`--fetch-mode` や `--page-size` を変えても一覧を再利用できます。
 未完了の pagination キャッシュを逐次取得に切り替えると、先頭から取り直します。
 `--workers` と `--page-size` は pagination のみ、`--limit` は逐次取得のチャンクサイズに適用されます。
 

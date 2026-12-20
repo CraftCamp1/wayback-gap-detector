@@ -61,6 +61,12 @@ flowchart TD
 | `archived` | `(key TEXT PRIMARY KEY) WITHOUT ROWID` | Set of surt keys only (`original` is not stored) |
 | `pages_done` | `(page INTEGER PRIMARY KEY)` | Fetched page numbers, used to resume an interrupted fetch |
 
+The `page_size` entry in `meta` is required. Matching against completed results
+uses only the stored URL keys, so the page size can differ. Continuing a fetch
+requires the original page size to preserve page boundaries. This also applies
+to completed resumeKey caches with an outdated or missing `resumekey_v`, which
+must be fetched again because they may be incomplete.
+
 ## Function reference
 
 ### Key generation (surt)
