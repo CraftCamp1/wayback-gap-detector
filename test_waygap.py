@@ -1698,9 +1698,9 @@ def test_page_cycle_retry(tmp_path, monkeypatch, caplog, subtests):
         ):
             assert main() == 1
         assert get.call_count == 3
-        assert "resumeKey cycle detected within page 0, stopping" in _error_messages(
-            caplog.records
-        )
+        assert _error_messages(caplog.records) == [
+            "resumeKey cycle detected within page 0, stopping"
+        ]
         assert not output.exists()
         with contextlib.closing(sqlite3.connect(cache)) as conn:
             assert count_archived(conn) == 0
@@ -3749,6 +3749,7 @@ class TestCDXPaginationDB(unittest.TestCase):
             meta, _, _ = self._read_cache(cache_path)
 
         errors = [r.getMessage() for r in logs.records if r.levelname == "ERROR"]
+        self.assertEqual(len(errors), 1)
         self.assertTrue(
             any(
                 "showNumPages request failed (max retries reached)" in e for e in errors
@@ -5986,6 +5987,57 @@ def test_resumekey_progress_and_logs_count_unique_urls(
         assert "Fetched rows stored (4 unique URLs)." in caplog.messages
     else:
         assert "All chunks fetched successfully (4 unique URLs)" in caplog.messages
+
+
+def _run_failed_page_cli(tmp_path, monkeypatch, failed_page, *options, in_page=False):
+    def get(url, params, **kwargs):
+        if "showNumPages" in params:
+            return _json_response(failed_page + 1)
+        page = params["page"]
+        if page < failed_page:
+            return _json_response([["original"], [_P[page]]])
+        if in_page and "resumeKey" not in params:
+            return _json_response([["original"], [_P[page]], [], ["K1"]])
+        raise requests.ConnectionError("down")
+
+    with (
+        patch("waygap._pause"),
+        patch("waygap.mark_page_done", wraps=mark_page_done) as saved,
+        _join_new_threads(),
+    ):
+        code = _run_resumekey_cli(
+            tmp_path, monkeypatch, get, "--workers", "1", *options
+        )
+    assert code == 1
+    assert [c.args[1] for c in saved.call_args_list] == list(range(failed_page))
+
+
+@pytest.mark.parametrize("failed_page", [0, 1])
+def test_page_request_hint_normal(tmp_path, monkeypatch, caplog, failed_page):
+    _run_failed_page_cli(tmp_path, monkeypatch, failed_page)
+    assert _error_messages(caplog.records) == [
+        "CDX API fetch error (max retries reached): down",
+        "Re-run the same command. If any progress was saved, the fetch will resume from there.",
+    ]
+
+
+def test_page_request_hint_refresh(tmp_path, monkeypatch, caplog):
+    _run_failed_page_cli(tmp_path, monkeypatch, 1, "--refresh", in_page=True)
+    assert _error_messages(caplog.records) == [
+        "CDX API fetch error (max retries reached): down",
+        "Remove --refresh and re-run the command. "
+        "If any progress was saved, the fetch will resume from there.",
+    ]
+
+
+@pytest.mark.parametrize("options", [("--no-cache",), ("--no-cache", "--refresh")])
+def test_page_request_hint_no_cache(tmp_path, monkeypatch, caplog, options):
+    _run_failed_page_cli(tmp_path, monkeypatch, 1, *options)
+    assert _error_messages(caplog.records) == [
+        "CDX API fetch error (max retries reached): down",
+        "No progress was saved because you used --no-cache. "
+        "Re-run the same command to start from the beginning.",
+    ]
 
 
 def test_pagination_cache_error_ignores_old_resume_key(tmp_path, monkeypatch, caplog):

@@ -159,6 +159,10 @@ class CDXAPIError(WaybackGapDetectorError):
     in_resumekey_fetch: bool = False
 
 
+class PageRequestError(CDXAPIError):
+    pass
+
+
 class ResumeKeyRequestError(CDXAPIError):
     """A failed request in the sequential resumeKey fetch.
 
@@ -1043,7 +1047,10 @@ def fetch_page_rows(
                 )
             seen_keys.add(resume_key)
             params["resumeKey"] = resume_key
-        response = _get_with_retries(session, api_url, params, headers, stop=stop)
+        try:
+            response = _get_with_retries(session, api_url, params, headers, stop=stop)
+        except CDXAPIError as e:
+            raise PageRequestError(str(e)) from e
         data = response.json()
         if not isinstance(data, list):
             raise CDXAPIError(
@@ -2045,18 +2052,29 @@ examples:
 
     except CDXAPIError as e:
         logger.error(f"{e}")
-        if e.in_resumekey_fetch:
+        next_step = (
+            "Remove --refresh and re-run the command"
+            if args.refresh
+            else "Re-run the same command"
+        )
+        if isinstance(e, PageRequestError):
+            if temp_db is not None:
+                logger.error(
+                    "No progress was saved because you used --no-cache. "
+                    "Re-run the same command to start from the beginning."
+                )
+            else:
+                logger.error(
+                    f"{next_step}. If any progress was saved, "
+                    "the fetch will resume from there."
+                )
+        elif e.in_resumekey_fetch:
             if temp_db is not None:
                 logger.error(
                     "Re-run the same command to start from the beginning. "
                     "Omit --no-cache on future runs to retain progress."
                 )
             elif e.resume_key:
-                next_step = (
-                    "Remove --refresh and re-run the command"
-                    if args.refresh
-                    else "Re-run the same command"
-                )
                 logger.error(
                     f"Failed at resumeKey={e.resume_key}. {next_step} to resume."
                 )
