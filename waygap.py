@@ -1446,8 +1446,14 @@ def ensure_archived_db(
                     f"Cache {cache_file} has a different format that this version cannot use. "
                     "Use --refresh to rebuild it, or --cache to choose another file."
                 )
+            differences = []
+            for key, requested in expected.items():
+                if meta.get(key) != requested:
+                    saved = repr(meta[key]) if key in meta else "<missing>"
+                    differences.append(f"{key}: saved={saved}, requested={requested!r}")
+            details = "; ".join(differences)
             raise CacheError(
-                f"Cache {cache_file} has different settings. "
+                f"Cache {cache_file} has different settings. {details}. "
                 "Re-run with the same settings as before to reuse it. "
                 "Use --refresh to replace it, or --cache to choose another file."
             )

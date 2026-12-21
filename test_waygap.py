@@ -6454,3 +6454,39 @@ def test_fresh_cache_needs_no_confirmation(tmp_path, monkeypatch, state):
     assert ensure_archived_db(TARGET, str(cache)) == str(cache)
     with contextlib.closing(sqlite3.connect(cache)) as conn:
         assert read_meta(conn)["completed"] == "1"
+
+
+@pytest.mark.parametrize("saved_size", ["5", None])
+def test_cache_mismatch_identifies_saved_and_requested_values(
+    tmp_path, monkeypatch, saved_size
+):
+    cache = tmp_path / "cache.db"
+    conn = open_db(str(cache))
+    saved_target = "https://old.example/*"
+    saved_opts = build_key_opts(True, False)
+    meta = expected_meta(saved_target, saved_opts, 5)
+    write_meta(conn, meta)
+    if saved_size is None:
+        with conn:
+            conn.execute("DELETE FROM meta WHERE k='page_size'")
+    insert_urls(conn, [normalize_key("https://old.example/retained")])
+    conn.close()
+    before = cache.read_bytes()
+    session = MagicMock()
+    monkeypatch.setattr(waygap, "make_session", session)
+
+    with pytest.raises(CacheError) as error:
+        ensure_archived_db(TARGET, str(cache), key_opts={}, page_size=10)
+
+    message = str(error.value)
+    assert f"target_url: saved={saved_target!r}, requested={TARGET!r}" in message
+    assert (
+        f"key_profile: saved={meta['key_profile']!r}, requested={key_profile({})!r}"
+        in message
+    )
+    saved_display = repr(saved_size) if saved_size is not None else "<missing>"
+    assert f"page_size: saved={saved_display}, requested='10'" in message
+    assert "schema_v:" not in message
+    assert "same settings" in message
+    session.assert_not_called()
+    assert cache.read_bytes() == before
