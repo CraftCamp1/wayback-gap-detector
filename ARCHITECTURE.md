@@ -128,6 +128,9 @@ a 5xx also pauses every CDX request.
 
 ### Stopping a pagination fetch
 
+`fetch_page_rows` propagates page request failures as `PageRequestError` so
+`main` can distinguish them from other CDX errors and explain how to retry.
+
 When a page fails, the consumer closes the generator, or Ctrl+C arrives,
 `_fetch_pages_parallel` cancels the queued pages and sets a shared stop event:
 workers waiting on the rate limiter (including a pause after HTTP 429) or
