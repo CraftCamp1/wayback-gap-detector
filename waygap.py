@@ -808,7 +808,7 @@ def _json_body_problem(response: requests.Response) -> str | None:
     if (
         len(response.content) == 0
         or not response.text.strip()
-        or "application/json" not in response.headers.get("Content-Type", "")
+        or "application/json" not in response.headers.get("Content-Type", "").lower()
     ):
         return "Non-JSON or empty response"
     try:
@@ -819,25 +819,24 @@ def _json_body_problem(response: requests.Response) -> str | None:
 
 
 def _parse_num_pages(response: requests.Response) -> int | None:
-    """Return the page count in a showNumPages body, or None if it is not a number.
+    """Return the page count in a showNumPages body, or None if it is invalid.
 
     The server returns a bare number (plain text or JSON int).
     """
     try:
-        return int(response.text.strip())
+        count = int(response.text.strip())
     except ValueError:
-        pass
-    try:
-        data = response.json()
-    except ValueError:
-        return None
-    return int(data) if isinstance(data, int) else None
+        try:
+            count = response.json()
+        except ValueError:
+            return None
+    return count if type(count) is int and count >= 0 else None
 
 
 def _num_pages_body_problem(response: requests.Response) -> str | None:
     """Describe why `response` carries no page count, or return None."""
     if _parse_num_pages(response) is None:
-        return "non-numeric response"
+        return "invalid page count"
     return None
 
 
@@ -940,7 +939,7 @@ def get_num_pages(
 
     Only HTTP 400 means "pagination unsupported" (the CDX server answers
     showNumPages and page=N with the same 400 when it has no paging index).
-    Other errors and non-numeric bodies are retried as in
+    Other errors and invalid page counts are retried as in
     _get_with_retries() and then raise CDXAPIError. No pause follows a
     Retry-After on the last 5xx, since no request follows it.
     """
