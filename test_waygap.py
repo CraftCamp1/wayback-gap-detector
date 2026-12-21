@@ -1467,6 +1467,23 @@ def _html_response():
     return m
 
 
+@pytest.mark.parametrize(
+    ("text", "payload"),
+    [("true", True), ("false", False), ("-1", -1), ("\ufeff-1", -1)],
+)
+def test_get_num_pages_retries_invalid_count_then_returns_count(text, payload):
+    invalid = _json_response(payload)
+    invalid.text = text
+    session = MagicMock()
+    session.get.side_effect = [invalid, _json_response(5)]
+
+    with patch("waygap._CDX_LIMITER"), patch("waygap.time.sleep") as sleep:
+        assert get_num_pages(TARGET, None, CDX_COLLAPSE, session, {}) == 5
+
+    assert session.get.call_count == 2
+    sleep.assert_called_once_with(10)
+
+
 class TestShowNumPagesErrors(unittest.TestCase):
     """Tests that only HTTP 400 makes the page count request give up at once."""
 
@@ -1560,6 +1577,18 @@ class TestShowNumPagesErrors(unittest.TestCase):
 
     @patch("waygap.time.sleep")
     @patch("requests.Session")
+    def test_get_num_pages_negative_retries_then_raises(
+        self, mock_session_cls, mock_sleep
+    ):
+        self._assert_retried_then_raised(
+            [_json_response(-1) for _ in range(6)],
+            mock_session_cls,
+            mock_sleep,
+            waits=(10, 20, 40, 80, 160),
+        )
+
+    @patch("waygap.time.sleep")
+    @patch("requests.Session")
     def test_get_num_pages_non_numeric_retries_then_raises(
         self, mock_session_cls, mock_sleep
     ):
@@ -1572,7 +1601,7 @@ class TestShowNumPagesErrors(unittest.TestCase):
 
         self.assertEqual(
             warnings[0],
-            "showNumPages request error (attempt 1/6): non-numeric response: "
+            "showNumPages request error (attempt 1/6): invalid page count: "
             "status=200, Content-Type=text/html, content-length=6",
         )
 
@@ -6075,6 +6104,20 @@ def test_pagination_cache_error_ignores_old_resume_key(tmp_path, monkeypatch, ca
     _, meta = _cache_state(cache)
     assert meta.get("resume_key") == "KEY1"
     assert meta["mode"] == "pagination"
+
+
+def test_mixed_case_json_content_type_needs_no_retry():
+    response = _json_response([["original"]])
+    response.headers["Content-Type"] = "Application/JSON; charset=utf-8"
+    session = MagicMock()
+    session.get.return_value = response
+
+    with patch("waygap._CDX_LIMITER"), patch("waygap.time.sleep") as sleep:
+        result = _get_with_retries(session, "https://example.invalid/", {}, {})
+
+    assert result is response
+    session.get.assert_called_once()
+    sleep.assert_not_called()
 
 
 def _empty_200_response():
