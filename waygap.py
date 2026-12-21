@@ -239,6 +239,10 @@ class _FetchCancelled(Exception):
 # alphanumeric hosts it is byte-identical to surt's default.
 # Adapted from internetarchive/surt (c)2012-2013 Internet Archive,
 # licensed AGPL-3.0-or-later.
+#
+# Keep differences from upstream surt small so local changes are easy to
+# spot when updating surt. Avoid refactoring the copied code just to
+# remove seemingly redundant logic.
 
 
 def attemptIPFormats_nodns(host):
