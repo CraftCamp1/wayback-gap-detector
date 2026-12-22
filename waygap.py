@@ -31,7 +31,7 @@ import zlib
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from itertools import combinations
+from itertools import combinations, product
 from pathlib import Path
 from typing import Any, cast
 
@@ -352,6 +352,20 @@ def key_profile(opts: dict[str, Any]) -> str:
     if not opts:
         return "surt-default"
     return "surt:" + ",".join(f"{k}={opts[k]}" for k in sorted(opts))
+
+
+def _format_cache_setting(key: str, value: str) -> str:
+    if key != "key_profile":
+        return repr(value)
+
+    flags = ("--no-ignore-protocol", "--no-ignore-www", "--no-ignore-case")
+    for ignored in product((True, False), repeat=len(flags)):
+        if key_profile(build_key_opts(*ignored)) == value:
+            options = " ".join(
+                flag for flag, ignore in zip(flags, ignored, strict=True) if not ignore
+            )
+            return f"{value!r} ({options or 'default'})"
+    return repr(value)
 
 
 _SCHEME_RE = re.compile(r"\A([a-zA-Z][a-zA-Z0-9+.\-]*):")
@@ -1449,8 +1463,14 @@ def ensure_archived_db(
             differences = []
             for key, requested in expected.items():
                 if meta.get(key) != requested:
-                    saved = repr(meta[key]) if key in meta else "<missing>"
-                    differences.append(f"{key}: saved={saved}, requested={requested!r}")
+                    saved = (
+                        _format_cache_setting(key, meta[key])
+                        if key in meta
+                        else "<missing>"
+                    )
+                    differences.append(
+                        f"{key}: saved={saved}, requested={_format_cache_setting(key, requested)}"
+                    )
             details = "; ".join(differences)
             raise CacheError(
                 f"Cache {cache_file} has different settings. {details}. "
