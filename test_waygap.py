@@ -6526,6 +6526,10 @@ def test_incompatible_cache_requires_refresh(
     if change in {"target", "profile", "missing_size"}:
         assert "different settings" in message
         assert message.index("same settings") < message.index("--refresh")
+        if change == "target" and size is None:
+            assert f"target_url: saved={TARGET!r}, requested={target!r}" in message
+            assert "key_profile:" not in message
+            assert "page_size:" not in message
     else:
         assert "different format" in message
         assert "cannot use" in message
@@ -6549,3 +6553,76 @@ def test_fresh_cache_needs_no_confirmation(tmp_path, monkeypatch, state):
     assert ensure_archived_db(TARGET, str(cache)) == str(cache)
     with contextlib.closing(sqlite3.connect(cache)) as conn:
         assert read_meta(conn)["completed"] == "1"
+
+
+@pytest.mark.parametrize("saved_size", ["5", None])
+def test_cache_mismatch_identifies_saved_and_requested_values(
+    tmp_path, monkeypatch, saved_size
+):
+    cache = tmp_path / "cache.db"
+    conn = open_db(str(cache))
+    saved_target = "https://old.example/*"
+    saved_opts = build_key_opts(True, False)
+    meta = expected_meta(saved_target, saved_opts, 5)
+    write_meta(conn, meta)
+    if saved_size is None:
+        with conn:
+            conn.execute("DELETE FROM meta WHERE k='page_size'")
+    insert_urls(conn, [normalize_key("https://old.example/retained")])
+    conn.close()
+    before = cache.read_bytes()
+    session = MagicMock()
+    monkeypatch.setattr(waygap, "make_session", session)
+
+    with pytest.raises(CacheError) as error:
+        ensure_archived_db(TARGET, str(cache), key_opts={}, page_size=10)
+
+    message = str(error.value)
+    assert f"target_url: saved={saved_target!r}, requested={TARGET!r}" in message
+    assert (
+        f"key_profile: saved={meta['key_profile']!r} (--no-ignore-www), "
+        f"requested={key_profile({})!r} (default)" in message
+    )
+    saved_display = repr(saved_size) if saved_size is not None else "<missing>"
+    assert f"page_size: saved={saved_display}, requested='10'" in message
+    assert "schema_v:" not in message
+    assert "same settings" in message
+    session.assert_not_called()
+    assert cache.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("saved_profile", "saved_display"),
+    [
+        ("surt-default", "'surt-default' (default)"),
+        (
+            "surt:host_massage=False,unknown=True",
+            "'surt:host_massage=False,unknown=True'",
+        ),
+        (None, "<missing>"),
+    ],
+)
+def test_cache_mismatch_profile_options(
+    tmp_path, monkeypatch, saved_profile, saved_display
+):
+    cache = tmp_path / "cache.db"
+    meta = expected_meta(TARGET, {}, None)
+    if saved_profile is None:
+        del meta["key_profile"]
+    else:
+        meta["key_profile"] = saved_profile
+    with contextlib.closing(open_db(str(cache))) as conn:
+        write_meta(conn, meta)
+    session = MagicMock()
+    monkeypatch.setattr(waygap, "make_session", session)
+    opts = build_key_opts(ignore_protocol=False, ignore_www=True, ignore_case=False)
+
+    with pytest.raises(CacheError) as error:
+        ensure_archived_db(TARGET, str(cache), key_opts=opts)
+
+    assert (
+        f"key_profile: saved={saved_display}, "
+        f"requested={key_profile(opts)!r} (--no-ignore-protocol --no-ignore-case)"
+        in str(error.value)
+    )
+    session.assert_not_called()
