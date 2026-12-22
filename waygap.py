@@ -2006,6 +2006,11 @@ examples:
     temp_db: str | None = None
     try:
         try:
+            if Path(args.input_file).is_fifo():
+                raise InputFileError(
+                    f"FIFO input is not supported: {args.input_file}. "
+                    "Save the URL list as a UTF-8 file and try again."
+                )
             with open(args.input_file, encoding="utf-8") as input_file:
                 while input_file.read(1024 * 1024):
                     pass
