@@ -2805,6 +2805,76 @@ def test_check_distinct_files_windows_path_equality_respects_case_sensitivity(
 class TestMainInputValidation(unittest.TestCase):
     """Invalid input must fail before any CDX fetch or temporary cache setup."""
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs os.mkfifo")
+    def test_fifo_input_rejected(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(contextlib.chdir(directory))
+        os.mkfifo("urls.pipe")
+        os.mkfifo("urls.txt")
+        Path("link").symlink_to("urls.pipe")
+
+        for path, options in (
+            ("urls.pipe", ["--input", "urls.pipe"]),
+            ("urls.txt", []),
+            ("link", ["--input", "link"]),
+        ):
+            guard = MagicMock(side_effect=AssertionError("opened FIFO"))
+            with (
+                self.subTest(path=path),
+                patch("sys.argv", ["waygap.py", TARGET, *options]),
+                patch("builtins.open", guard),
+                patch("io.open", guard),
+                patch("waygap.ensure_archived_db") as mock_ensure,
+                self.assertLogs("waygap", level="ERROR") as logs,
+            ):
+                self.assertEqual(main(), 1)
+                guard.assert_not_called()
+                mock_ensure.assert_not_called()
+                self.assertIn(
+                    f"FIFO input is not supported: {path}. "
+                    "Save the URL list as a UTF-8 file and try again.",
+                    "\n".join(logs.output),
+                )
+
+    def test_fifo_input_stops_before_setup(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(contextlib.chdir(directory))
+        Path("urls.pipe").write_bytes(b"https://example.com/\n")
+        output = Path(waygap.OUTPUT_FILE)
+        cache = Path(waygap.CACHE_FILE)
+        output.write_bytes(b"previous output")
+        cache.write_bytes(b"previous cache")
+
+        for options in ([], ["--refresh"], ["--no-cache"]):
+            with (
+                self.subTest(options=options),
+                patch(
+                    "sys.argv", ["waygap.py", TARGET, "--input", "urls.pipe", *options]
+                ),
+                patch.object(Path, "is_fifo", return_value=True),
+                patch("waygap._check_distinct_files") as mock_distinct,
+                patch("waygap.check_output_writable") as mock_writable,
+                patch(
+                    "waygap.tempfile.mkstemp", wraps=tempfile.mkstemp
+                ) as mock_mkstemp,
+                patch(
+                    "waygap.ensure_archived_db", side_effect=CacheError("stop")
+                ) as mock_ensure,
+                patch("requests.Session.request") as mock_request,
+                self.assertLogs("waygap", level="ERROR") as logs,
+            ):
+                self.assertEqual(main(), 1)
+                mock_distinct.assert_not_called()
+                mock_writable.assert_not_called()
+                mock_mkstemp.assert_not_called()
+                mock_ensure.assert_not_called()
+                mock_request.assert_not_called()
+                self.assertIn(
+                    "FIFO input is not supported: urls.pipe", "\n".join(logs.output)
+                )
+                self.assertEqual(output.read_bytes(), b"previous output")
+                self.assertEqual(cache.read_bytes(), b"previous cache")
+
     def test_missing_input_is_rejected_before_fetch(self):
         with tempfile.TemporaryDirectory() as directory:
             missing = os.path.join(directory, "missing.txt")
