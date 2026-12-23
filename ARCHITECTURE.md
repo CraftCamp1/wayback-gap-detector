@@ -120,6 +120,8 @@ must be fetched again because they may be incomplete.
 
 The CLI checks for file conflicts before setting up the cache or fetching CDX data. The scan checks again before opening the outputs so it also protects direct callers and catches paths that changed during the fetch.
 
+Regular file results are staged on disk until matching succeeds. FIFOs and other special files receive results during matching.
+
 ### Rate limiting and retries
 
 Every CDX request goes through `_get_with_retries`, which sends it with

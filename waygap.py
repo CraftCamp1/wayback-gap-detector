@@ -20,8 +20,10 @@ import errno
 import logging
 import os
 import re
+import shutil
 import socket
 import sqlite3
+import stat
 import struct
 import sys
 import tempfile
@@ -29,11 +31,12 @@ import threading
 import time
 import zlib
 from collections.abc import Callable, Generator, Iterable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import combinations, product
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TextIO, cast
 
 import requests
 from surt import surt
@@ -1790,22 +1793,33 @@ def scan_input_against_db(
     try:
         total_lines = count_input_lines(input_file)
 
-        out_f = None
-        arch_f = None
-        try:
-            if output_file:
-                Path(output_file).parent.mkdir(parents=True, exist_ok=True)
-                out_f = open(output_file, "w", encoding="utf-8")
-            if output_archived:
-                Path(output_archived).parent.mkdir(parents=True, exist_ok=True)
-                arch_f = open(output_archived, "w", encoding="utf-8")
-                # Two new names can differ only in case on a case-insensitive volume.
-                if out_f is not None and os.path.sameopenfile(
-                    out_f.fileno(), arch_f.fileno()
+        with ExitStack() as files:
+            destinations: list[TextIO] = []
+            staged: list[tuple[TextIO, TextIO]] = []
+
+            def output(path: str | None) -> TextIO | None:
+                if not path:
+                    return None
+                Path(path).parent.mkdir(parents=True, exist_ok=True)
+                dest = files.enter_context(open(path, "a", encoding="utf-8"))
+                if destinations and os.path.sameopenfile(
+                    destinations[0].fileno(), dest.fileno()
                 ):
                     raise InputFileError(
                         "--output and --output-archived must be different files."
                     )
+                destinations.append(dest)
+                if not stat.S_ISREG(os.fstat(dest.fileno()).st_mode):
+                    return dest
+                # Keep the original inode, permissions and links when publishing.
+                temp = files.enter_context(
+                    tempfile.TemporaryFile(mode="w+", encoding="utf-8", newline="")
+                )
+                staged.append((temp, dest))
+                return temp
+
+            out_f = output(output_file)
+            arch_f = output(output_archived)
 
             total_count = 0
             not_count = 0
@@ -1849,11 +1863,11 @@ def scan_input_against_db(
                             _flush()
                         bar.update(1)
                     _flush()
-        finally:
-            if out_f is not None:
-                out_f.close()
-            if arch_f is not None:
-                arch_f.close()
+            for temp, _ in staged:
+                temp.seek(0)
+            for temp, dest in staged:
+                dest.truncate(0)
+                shutil.copyfileobj(temp, dest)
 
         return total_count, not_count, arch_count
     finally:

@@ -2685,6 +2685,60 @@ def test_no_cache_ignores_overlapping_cache_path(tmp_path, monkeypatch):
     )
 
 
+def test_interrupted_scan_preserves_both_outputs(tmp_path):
+    source = tmp_path / "urls.txt"
+    source.write_bytes(b"https://example.com/a\nhttps://example.com/b\n")
+    cache = str(tmp_path / "cache.db")
+    open_db(cache).close()
+    missing = tmp_path / "missing.txt"
+    archived = tmp_path / "archived.txt"
+    missing.write_bytes(b"previous missing")
+    archived.write_bytes(b"previous archived")
+    with (
+        patch("waygap.batch_lookup_found", side_effect=[set(), KeyboardInterrupt]),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        scan_input_against_db(
+            str(source),
+            cache,
+            output_file=str(missing),
+            output_archived=str(archived),
+            batch_size=1,
+        )
+    assert missing.read_bytes() == b"previous missing"
+    assert archived.read_bytes() == b"previous archived"
+
+
+def test_successful_scan_replaces_existing_results(tmp_path):
+    source = tmp_path / "urls.txt"
+    source.write_bytes(b"https://example.com/a\n")
+    cache = str(tmp_path / "cache.db")
+    open_db(cache).close()
+    missing = tmp_path / "missing.txt"
+    archived = tmp_path / "archived.txt"
+    missing.write_bytes(b"old results" * 10)
+    archived.write_bytes(b"previous archived")
+    scan_input_against_db(
+        str(source), cache, output_file=str(missing), output_archived=str(archived)
+    )
+    assert missing.read_text(encoding="utf-8") == "https://example.com/a\n"
+    assert archived.read_bytes() == b""
+
+
+def test_second_output_open_failure_preserves_first(tmp_path):
+    source = tmp_path / "urls.txt"
+    source.write_bytes(b"https://example.com/a\n")
+    cache = str(tmp_path / "cache.db")
+    open_db(cache).close()
+    missing = tmp_path / "missing.txt"
+    missing.write_bytes(b"previous missing")
+    with pytest.raises(OSError):
+        scan_input_against_db(
+            str(source), cache, output_file=str(missing), output_archived=str(tmp_path)
+        )
+    assert missing.read_bytes() == b"previous missing"
+
+
 def test_scan_rejects_hard_link_to_input(tmp_path):
     source = tmp_path / "urls.txt"
     source.write_bytes(b"https://example.com/a\n")
