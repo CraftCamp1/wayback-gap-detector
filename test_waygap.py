@@ -28,7 +28,6 @@ import unittest
 import weakref
 import zlib
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from http.client import RemoteDisconnected
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -2725,14 +2724,35 @@ def test_scan_streams_to_fifo_during_matching(tmp_path):
         assert reader.read() == b"https://example.com/a\n"
         yield set()
 
-    # Line buffering makes the first batch visible without filling the pipe.
     with (
         os.fdopen(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK), "rb") as reader,
-        patch("waygap.open", partial(open, buffering=1), create=True),
         patch("waygap.batch_lookup_found", side_effect=lookups()),
     ):
         scan_input_against_db(str(source), cache, output_file=str(fifo), batch_size=1)
         assert reader.read() == b"https://example.com/b\n"
+
+
+def test_failed_copy_keeps_complete_result(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    source = tmp_path / "urls.txt"
+    source.write_bytes(b"https://example.com/a\nhttps://example.com/b\n")
+    cache = str(tmp_path / "cache.db")
+    open_db(cache).close()
+    output = tmp_path / "missing.txt"
+    output.write_bytes(b"old")
+
+    def fail_copy(src, dest):
+        dest.write(src.readline())
+        raise OSError("write failed")
+
+    with (
+        patch("waygap.shutil.copyfileobj", fail_copy),
+        pytest.raises(waygap.OutputFileError, match="write failed") as error,
+    ):
+        scan_input_against_db(str(source), cache, output_file=str(output))
+    [saved] = tmp_path.glob("waygap-results-*")
+    assert str(saved) in str(error.value)
+    assert saved.read_text() == source.read_text()
 
 
 @pytest.mark.parametrize("free", [0, 30])

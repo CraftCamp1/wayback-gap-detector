@@ -1795,6 +1795,13 @@ def scan_input_against_db(
 
         with ExitStack() as files:
             destinations: list[TextIO] = []
+            direct: list[TextIO] = []
+            retained: set[str] = set()
+
+            def cleanup(path: str) -> None:
+                if path not in retained:
+                    Path(path).unlink(missing_ok=True)
+
             staged: list[tuple[TextIO, TextIO]] = []
 
             def output(path: str | None) -> TextIO | None:
@@ -1810,11 +1817,14 @@ def scan_input_against_db(
                     )
                 destinations.append(dest)
                 if not stat.S_ISREG(os.fstat(dest.fileno()).st_mode):
+                    direct.append(dest)
                     return dest
                 # Keep the original inode, permissions and links when publishing.
-                temp = files.enter_context(
-                    tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+                pending = tempfile.NamedTemporaryFile(
+                    mode="w+", encoding="utf-8", prefix="waygap-results-", delete=False
                 )
+                files.callback(cleanup, pending.name)
+                temp = cast(TextIO, files.enter_context(pending))
                 staged.append((temp, dest))
                 return temp
 
@@ -1844,6 +1854,8 @@ def scan_input_against_db(
                         if out_f is not None:
                             out_f.write(original + "\n")
                 batch.clear()
+                for stream in direct:
+                    stream.flush()
 
             with open(input_file, encoding="utf-8-sig") as f:
                 with (
@@ -1883,8 +1895,15 @@ def scan_input_against_db(
                         dest.name,
                     )
             for temp, dest in staged:
-                dest.truncate(0)
-                shutil.copyfileobj(temp, dest)
+                try:
+                    dest.truncate(0)
+                    shutil.copyfileobj(temp, dest)
+                    dest.flush()
+                except OSError as error:
+                    retained.add(temp.name)
+                    raise OutputFileError(
+                        f"Cannot write {dest.name}: {error}. Complete results saved at {temp.name}"
+                    ) from error
 
         return total_count, not_count, arch_count
     finally:
