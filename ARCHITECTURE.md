@@ -123,6 +123,8 @@ The CLI checks for file conflicts before setting up the cache or fetching CDX da
 The CLI rechecks cache identity and completion in the same SQLite read
 transaction used for all matching batches, before opening output files.
 
+Regular file results are staged on disk until matching succeeds. Before truncating any output, the scan checks that each destination filesystem has free space for all its staged results. This check cannot reserve space against concurrent writes. If copying fails, the error identifies the retained staging file for that output. FIFOs and other special files are flushed after each batch.
+
 ### Rate limiting and retries
 
 Every CDX request goes through `_get_with_retries`, which sends it with

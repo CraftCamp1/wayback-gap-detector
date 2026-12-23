@@ -20,8 +20,10 @@ import errno
 import logging
 import os
 import re
+import shutil
 import socket
 import sqlite3
+import stat
 import struct
 import sys
 import tempfile
@@ -29,11 +31,12 @@ import threading
 import time
 import zlib
 from collections.abc import Callable, Generator, Iterable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import combinations, product
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TextIO, cast
 
 import requests
 from surt import surt
@@ -620,37 +623,30 @@ def _pause(seconds: float, stop: threading.Event | None) -> None:
 class _RateLimiter:
     """Spaces calls to wait() at least `interval` seconds apart across threads.
 
-    Each caller reserves the next free slot under the lock and sleeps
-    outside it, so a waiting thread does not block the others. pause() holds
-    every caller, including those already waiting, until the pause ends.
+    Callers sleep outside the lock and compete for the next slot on waking.
+    A pause also applies to callers already waiting.
     """
 
     def __init__(self, interval: float) -> None:
         self._interval = interval
         self._lock = threading.Lock()
         self._next = 0.0
-        self._paused_until = 0.0
 
     def pause(self, seconds: float) -> None:
         """Hold every wait() until `seconds` from now (never shortens a pause)."""
         with self._lock:
-            self._paused_until = max(self._paused_until, time.monotonic() + seconds)
-            self._next = max(self._next, self._paused_until)
+            self._next = max(self._next, time.monotonic() + seconds)
 
     def wait(self, stop: threading.Event | None = None) -> None:
         """Wait for the next slot; raises _FetchCancelled if `stop` is set."""
         while True:
             with self._lock:
                 now = time.monotonic()
-                start = max(now, self._next)
-                self._next = start + self._interval
-            delay = start - now
-            if delay > 0:
-                _pause(delay, stop)
-            with self._lock:
-                if self._paused_until <= start:
+                delay = self._next - now
+                if delay <= 0:
+                    self._next = now + self._interval
                     return
-            # A pause began while waiting for the slot: take a slot after it.
+            _pause(delay, stop)
 
 
 _CDX_LIMITER = _RateLimiter(CDX_REQUEST_INTERVAL)
@@ -1810,6 +1806,7 @@ def scan_input_against_db(
 
     conn = sqlite3.connect(db_path, timeout=30.0)
     conn.execute("PRAGMA query_only=ON;")
+    recovery_message: str | None = None
     try:
         if target_url is not None:
             # Pin the validated snapshot across all lookup batches.
@@ -1822,22 +1819,43 @@ def scan_input_against_db(
 
         total_lines = count_input_lines(input_file)
 
-        out_f = None
-        arch_f = None
-        try:
-            if output_file:
-                Path(output_file).parent.mkdir(parents=True, exist_ok=True)
-                out_f = open(output_file, "w", encoding="utf-8")
-            if output_archived:
-                Path(output_archived).parent.mkdir(parents=True, exist_ok=True)
-                arch_f = open(output_archived, "w", encoding="utf-8")
-                # Two new names can differ only in case on a case-insensitive volume.
-                if out_f is not None and os.path.sameopenfile(
-                    out_f.fileno(), arch_f.fileno()
+        with ExitStack() as files:
+            destinations: list[TextIO] = []
+            direct: list[TextIO] = []
+            retained: set[str] = set()
+
+            def cleanup(path: str) -> None:
+                if path not in retained:
+                    Path(path).unlink(missing_ok=True)
+
+            staged: list[tuple[TextIO, TextIO]] = []
+
+            def output(path: str | None) -> TextIO | None:
+                if not path:
+                    return None
+                Path(path).parent.mkdir(parents=True, exist_ok=True)
+                dest = files.enter_context(open(path, "a", encoding="utf-8"))
+                if destinations and os.path.sameopenfile(
+                    destinations[0].fileno(), dest.fileno()
                 ):
                     raise InputFileError(
                         "--output and --output-archived must be different files."
                     )
+                destinations.append(dest)
+                if not stat.S_ISREG(os.fstat(dest.fileno()).st_mode):
+                    direct.append(dest)
+                    return dest
+                # Keep the original inode, permissions and links when publishing.
+                pending = tempfile.NamedTemporaryFile(
+                    mode="w+", encoding="utf-8", prefix="waygap-results-", delete=False
+                )
+                files.callback(cleanup, pending.name)
+                temp = cast(TextIO, files.enter_context(pending))
+                staged.append((temp, dest))
+                return temp
+
+            out_f = output(output_file)
+            arch_f = output(output_archived)
 
             total_count = 0
             not_count = 0
@@ -1862,6 +1880,8 @@ def scan_input_against_db(
                         if out_f is not None:
                             out_f.write(original + "\n")
                 batch.clear()
+                for stream in direct:
+                    stream.flush()
 
             with open(input_file, encoding="utf-8-sig") as f:
                 with (
@@ -1881,13 +1901,39 @@ def scan_input_against_db(
                             _flush()
                         bar.update(1)
                     _flush()
-        finally:
-            if out_f is not None:
-                out_f.close()
-            if arch_f is not None:
-                arch_f.close()
+            # Flush both results before measuring free space. Truncating a sparse
+            # file or a shared extent may release less than its logical size.
+            for temp, _ in staged:
+                temp.seek(0)
+            required: dict[int, int] = {}
+            for temp, dest in staged:
+                device = os.fstat(dest.fileno()).st_dev
+                required[device] = (
+                    required.get(device, 0) + os.fstat(temp.fileno()).st_size
+                )
+                if (
+                    required[device]
+                    > shutil.disk_usage(Path(dest.name).resolve().parent).free
+                ):
+                    raise OutputFileError(
+                        f"Not enough disk space to publish results to {dest.name}"
+                    ) from OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), dest.name)
+            for temp, dest in staged:
+                try:
+                    dest.truncate(0)
+                    shutil.copyfileobj(temp, dest)
+                    dest.flush()
+                except OSError as error:
+                    retained.add(temp.name)
+                    recovery_message = f"Cannot write {dest.name}: {error}. Complete results saved at {temp.name}"
+                    raise OutputFileError(recovery_message) from error
 
         return total_count, not_count, arch_count
+    except OSError as error:
+        # Closing a buffered output can retry a failed flush during ExitStack cleanup.
+        if recovery_message is not None:
+            raise OutputFileError(recovery_message) from error
+        raise
     finally:
         conn.close()
 
