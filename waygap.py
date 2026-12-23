@@ -453,11 +453,27 @@ def open_db(path: str) -> sqlite3.Connection:
         if is_new:
             # page_size only takes effect for a new database before any tables exist.
             conn.execute("PRAGMA page_size=4096;")
+        else:
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT lower(name) FROM sqlite_master WHERE type='table'"
+                )
+            }
+            missing = {"meta", "archived", "pages_done"} - tables
+            if missing:
+                raise CacheError(
+                    f"Cannot use {path} as a cache: missing required tables "
+                    f"({', '.join(sorted(missing))}). Use a different --cache path."
+                )
         conn.execute("PRAGMA journal_mode=DELETE;")
         conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA temp_store=MEMORY;")
         conn.execute("PRAGMA cache_size=-64000;")  # ~64 MB page cache
         conn.execute("PRAGMA busy_timeout=30000;")
+        if not is_new:
+            return conn
+
         # meta: build parameters + completion flag (cache validation).
         conn.execute(
             "CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;"

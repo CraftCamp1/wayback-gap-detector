@@ -6608,6 +6608,69 @@ def test_incompatible_cache_requires_refresh(
     assert cache.read_bytes() == before
 
 
+def _assert_rejected_cache(tmp_path, monkeypatch, caplog, journal_mode):
+    cache = tmp_path / "cache.db"
+    output = tmp_path / "not_archived.txt"
+    archived = tmp_path / "archived.txt"
+    before = cache.read_bytes()
+    previous = output.read_bytes() if output.exists() else None
+    get = MagicMock(side_effect=_resumekey_route({None: [["original"], [_P[0]]]}))
+    with caplog.at_level(logging.ERROR, logger="waygap"):
+        rc = _run_resumekey_cli(
+            tmp_path, monkeypatch, get, "--output-archived", str(archived)
+        )
+    assert rc == 1
+    assert str(cache) in caplog.text
+    assert "missing required" in caplog.text
+    assert "different --cache" in caplog.text
+    assert "--refresh" not in caplog.text
+    get.assert_not_called()
+    assert not archived.exists()
+    if previous is None:
+        assert not output.exists()
+    else:
+        assert output.read_bytes() == previous
+    assert cache.read_bytes() == before
+    with contextlib.closing(sqlite3.connect(cache)) as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone() == (journal_mode,)
+
+
+@pytest.mark.parametrize("journal_mode", ["delete", "wal"])
+def test_cli_unrelated_sqlite(tmp_path, monkeypatch, caplog, journal_mode):
+    with contextlib.closing(sqlite3.connect(tmp_path / "cache.db")) as conn:
+        assert conn.execute(f"PRAGMA journal_mode={journal_mode}").fetchone() == (
+            journal_mode,
+        )
+        conn.execute("CREATE TABLE items(id INTEGER)")
+    _assert_rejected_cache(tmp_path, monkeypatch, caplog, journal_mode)
+
+
+@pytest.fixture
+def completed_cache(tmp_path):
+    cache = tmp_path / "cache.db"
+    with contextlib.closing(open_db(str(cache))) as conn:
+        write_meta(conn, {**expected_meta(TARGET, {}, None), "mode": "pagination"})
+        mark_page_done(conn, 0)
+        insert_urls(conn, [normalize_key(_P[0])])
+        waygap.set_completed(conn)
+    return cache
+
+
+@pytest.mark.parametrize("table", ["meta", "archived", "pages_done"])
+def test_cli_missing_cache_table(tmp_path, monkeypatch, caplog, completed_cache, table):
+    with contextlib.closing(sqlite3.connect(completed_cache)) as conn:
+        conn.execute(f"DROP TABLE {table}")
+    (tmp_path / "not_archived.txt").write_bytes(b"previous result\n")
+    _assert_rejected_cache(tmp_path, monkeypatch, caplog, "delete")
+
+
+def test_cli_reuse_intact_cache(tmp_path, monkeypatch, completed_cache):
+    get = MagicMock()
+    assert _run_resumekey_cli(tmp_path, monkeypatch, get, cache=completed_cache) == 0
+    get.assert_not_called()
+    assert (tmp_path / "not_archived.txt").read_bytes() == b""
+
+
 @pytest.mark.parametrize("state", ["absent", "zero-byte", "initialized"])
 def test_fresh_cache_needs_no_confirmation(tmp_path, monkeypatch, state):
     cache = tmp_path / "cache.db"
