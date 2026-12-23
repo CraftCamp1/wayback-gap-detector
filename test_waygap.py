@@ -2741,6 +2741,9 @@ def test_main_case_only_new_files_stop_before_fetch(
     urls = b"https://example.com/a\nhttps://example.com/b\n"
     Path("urls.txt").write_bytes(urls)
     with contextlib.closing(open_db("cache.db")) as conn:
+        waygap.write_meta(
+            conn, {**waygap.expected_meta(TARGET, {}, None), "completed": "1"}
+        )
         insert_urls(conn, [normalize_key("https://example.com/b")])
 
     with (
