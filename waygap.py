@@ -1790,6 +1790,7 @@ def scan_input_against_db(
 
     conn = sqlite3.connect(db_path, timeout=30.0)
     conn.execute("PRAGMA query_only=ON;")
+    recovery_message: str | None = None
     try:
         total_lines = count_input_lines(input_file)
 
@@ -1901,11 +1902,15 @@ def scan_input_against_db(
                     dest.flush()
                 except OSError as error:
                     retained.add(temp.name)
-                    raise OutputFileError(
-                        f"Cannot write {dest.name}: {error}. Complete results saved at {temp.name}"
-                    ) from error
+                    recovery_message = f"Cannot write {dest.name}: {error}. Complete results saved at {temp.name}"
+                    raise OutputFileError(recovery_message) from error
 
         return total_count, not_count, arch_count
+    except OSError as error:
+        # Closing a buffered output can retry a failed flush during ExitStack cleanup.
+        if recovery_message is not None:
+            raise OutputFileError(recovery_message) from error
+        raise
     finally:
         conn.close()
 

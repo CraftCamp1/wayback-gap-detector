@@ -2732,7 +2732,8 @@ def test_scan_streams_to_fifo_during_matching(tmp_path):
         assert reader.read() == b"https://example.com/b\n"
 
 
-def test_failed_copy_keeps_complete_result(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["copy", "flush_and_close"])
+def test_failed_copy_keeps_complete_result(tmp_path, monkeypatch, failure):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     source = tmp_path / "urls.txt"
     source.write_bytes(b"https://example.com/a\nhttps://example.com/b\n")
@@ -2741,15 +2742,22 @@ def test_failed_copy_keeps_complete_result(tmp_path, monkeypatch):
     output = tmp_path / "missing.txt"
     output.write_bytes(b"old")
 
+    flush = MagicMock(side_effect=[OSError("write failed"), OSError("close failed")])
+
     def fail_copy(src, dest):
-        dest.write(src.readline())
-        raise OSError("write failed")
+        if failure == "copy":
+            dest.write(src.readline())
+            raise OSError("write failed")
+        dest.write(src.read())
+        dest.flush = flush
 
     with (
         patch("waygap.shutil.copyfileobj", fail_copy),
         pytest.raises(waygap.OutputFileError, match="write failed") as error,
     ):
         scan_input_against_db(str(source), cache, output_file=str(output))
+    if failure == "flush_and_close":
+        assert flush.call_count == 2
     [saved] = tmp_path.glob("waygap-results-*")
     assert str(saved) in str(error.value)
     assert saved.read_text() == source.read_text()
