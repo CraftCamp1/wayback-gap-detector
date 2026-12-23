@@ -616,37 +616,30 @@ def _pause(seconds: float, stop: threading.Event | None) -> None:
 class _RateLimiter:
     """Spaces calls to wait() at least `interval` seconds apart across threads.
 
-    Each caller reserves the next free slot under the lock and sleeps
-    outside it, so a waiting thread does not block the others. pause() holds
-    every caller, including those already waiting, until the pause ends.
+    Callers sleep outside the lock and compete for the next slot on waking.
+    A pause also applies to callers already waiting.
     """
 
     def __init__(self, interval: float) -> None:
         self._interval = interval
         self._lock = threading.Lock()
         self._next = 0.0
-        self._paused_until = 0.0
 
     def pause(self, seconds: float) -> None:
         """Hold every wait() until `seconds` from now (never shortens a pause)."""
         with self._lock:
-            self._paused_until = max(self._paused_until, time.monotonic() + seconds)
-            self._next = max(self._next, self._paused_until)
+            self._next = max(self._next, time.monotonic() + seconds)
 
     def wait(self, stop: threading.Event | None = None) -> None:
         """Wait for the next slot; raises _FetchCancelled if `stop` is set."""
         while True:
             with self._lock:
                 now = time.monotonic()
-                start = max(now, self._next)
-                self._next = start + self._interval
-            delay = start - now
-            if delay > 0:
-                _pause(delay, stop)
-            with self._lock:
-                if self._paused_until <= start:
+                delay = self._next - now
+                if delay <= 0:
+                    self._next = now + self._interval
                     return
-            # A pause began while waiting for the slot: take a slot after it.
+            _pause(delay, stop)
 
 
 _CDX_LIMITER = _RateLimiter(CDX_REQUEST_INTERVAL)
