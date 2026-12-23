@@ -6671,6 +6671,27 @@ def test_cli_reuse_intact_cache(tmp_path, monkeypatch, completed_cache):
     assert (tmp_path / "not_archived.txt").read_bytes() == b""
 
 
+@pytest.mark.parametrize("interrupt_after", [1, 2])
+def test_cli_retry_interrupted_cache_creation(tmp_path, monkeypatch, interrupt_after):
+    class InterruptedConnection(sqlite3.Connection):
+        created = 0
+
+        def execute(self, sql, parameters=(), /):
+            cursor = super().execute(sql, parameters)
+            if sql.startswith("CREATE TABLE"):
+                self.created += 1
+                if self.created == interrupt_after:
+                    raise KeyboardInterrupt
+            return cursor
+
+    get = MagicMock(side_effect=_resumekey_route({None: [["original"], [_P[0]]]}))
+    with patch("sqlite3.connect", InterruptedConnection):
+        assert _run_resumekey_cli(tmp_path, monkeypatch, get) == 130
+    get.assert_not_called()
+    assert _run_resumekey_cli(tmp_path, monkeypatch, get) == 0
+    assert (tmp_path / "not_archived.txt").read_bytes() == b""
+
+
 @pytest.mark.parametrize("state", ["absent", "zero-byte", "initialized"])
 def test_fresh_cache_needs_no_confirmation(tmp_path, monkeypatch, state):
     cache = tmp_path / "cache.db"

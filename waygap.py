@@ -474,6 +474,8 @@ def open_db(path: str) -> sqlite3.Connection:
         if not is_new:
             return conn
 
+        # A partial schema would make the next run reject this cache.
+        conn.execute("BEGIN;")
         # meta: build parameters + completion flag (cache validation).
         conn.execute(
             "CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;"
@@ -490,7 +492,7 @@ def open_db(path: str) -> sqlite3.Connection:
         # compact/fastest option for integers (deliberately NOT WITHOUT ROWID).
         conn.execute("CREATE TABLE IF NOT EXISTS pages_done(page INTEGER PRIMARY KEY);")
         conn.commit()
-    except Exception as error:
+    except BaseException as error:
         conn.close()
         if isinstance(error, sqlite3.Error):
             raise _cache_error(path, error) from error
