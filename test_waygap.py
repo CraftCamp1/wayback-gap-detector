@@ -12,6 +12,7 @@ import _thread
 import base64
 import concurrent.futures
 import contextlib
+import errno
 import gc
 import io
 import json
@@ -2706,6 +2707,144 @@ def test_no_cache_ignores_overlapping_cache_path(tmp_path, monkeypatch):
         Path("not_archived.txt").read_text(encoding="utf-8")
         == "https://example.com/a\n"
     )
+
+
+def test_interrupted_scan_preserves_both_outputs(tmp_path):
+    source = tmp_path / "urls.txt"
+    source.write_bytes(b"https://example.com/a\nhttps://example.com/b\n")
+    cache = str(tmp_path / "cache.db")
+    open_db(cache).close()
+    missing = tmp_path / "missing.txt"
+    archived = tmp_path / "archived.txt"
+    missing.write_bytes(b"previous missing")
+    archived.write_bytes(b"previous archived")
+    with (
+        patch("waygap.batch_lookup_found", side_effect=[set(), KeyboardInterrupt]),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        scan_input_against_db(
+            str(source),
+            cache,
+            output_file=str(missing),
+            output_archived=str(archived),
+            batch_size=1,
+        )
+    assert missing.read_bytes() == b"previous missing"
+    assert archived.read_bytes() == b"previous archived"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+def test_scan_streams_to_fifo_during_matching(tmp_path):
+    source = tmp_path / "urls.txt"
+    source.write_bytes(b"https://example.com/a\nhttps://example.com/b\n")
+    cache = str(tmp_path / "cache.db")
+    open_db(cache).close()
+    fifo = tmp_path / "missing.fifo"
+    os.mkfifo(fifo)
+
+    def lookups():
+        yield set()
+        assert reader.read() == b"https://example.com/a\n"
+        yield set()
+
+    with (
+        os.fdopen(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK), "rb") as reader,
+        patch("waygap.batch_lookup_found", side_effect=lookups()),
+    ):
+        scan_input_against_db(str(source), cache, output_file=str(fifo), batch_size=1)
+        assert reader.read() == b"https://example.com/b\n"
+
+
+@pytest.mark.parametrize("failure", ["copy", "flush_and_close"])
+def test_failed_copy_keeps_complete_result(tmp_path, monkeypatch, failure):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    source = tmp_path / "urls.txt"
+    source.write_bytes(b"https://example.com/a\nhttps://example.com/b\n")
+    cache = str(tmp_path / "cache.db")
+    open_db(cache).close()
+    output = tmp_path / "missing.txt"
+    output.write_bytes(b"old")
+
+    flush = MagicMock(side_effect=[OSError("write failed"), OSError("close failed")])
+
+    def fail_copy(src, dest):
+        if failure == "copy":
+            dest.write(src.readline())
+            raise OSError("write failed")
+        dest.write(src.read())
+        dest.flush = flush
+
+    with (
+        patch("waygap.shutil.copyfileobj", fail_copy),
+        pytest.raises(waygap.OutputFileError, match="write failed") as error,
+    ):
+        scan_input_against_db(str(source), cache, output_file=str(output))
+    if failure == "flush_and_close":
+        assert flush.call_count == 2
+    [saved] = tmp_path.glob("waygap-results-*")
+    assert str(saved) in str(error.value)
+    assert saved.read_text() == source.read_text()
+
+
+@pytest.mark.parametrize("free", [0, 30])
+def test_insufficient_space_preserves_both_outputs(tmp_path, free):
+    source = tmp_path / "urls.txt"
+    source.write_bytes(b"https://example.com/a\nhttps://example.com/b\n")
+    cache = str(tmp_path / "cache.db")
+    with contextlib.closing(open_db(cache)) as conn:
+        insert_urls(conn, [normalize_key("https://example.com/b")])
+    missing = tmp_path / "missing.txt"
+    archived = tmp_path / "archived.txt"
+    missing.write_bytes(b"old")
+    archived.write_bytes(b"prior")
+
+    # 30 bytes fits either result individually, but not both on the same drive.
+    with patch("waygap.shutil.disk_usage") as usage:
+        usage.return_value.free = free
+        with pytest.raises(
+            waygap.OutputFileError, match="Not enough disk space"
+        ) as error:
+            scan_input_against_db(
+                str(source),
+                cache,
+                output_file=str(missing),
+                output_archived=str(archived),
+            )
+    assert str(missing if free == 0 else archived) in str(error.value)
+    assert isinstance(error.value.__cause__, OSError)
+    assert error.value.__cause__.errno == errno.ENOSPC
+    assert missing.read_bytes() == b"old"
+    assert archived.read_bytes() == b"prior"
+
+
+def test_successful_scan_replaces_existing_results(tmp_path):
+    source = tmp_path / "urls.txt"
+    source.write_bytes(b"https://example.com/a\n")
+    cache = str(tmp_path / "cache.db")
+    open_db(cache).close()
+    missing = tmp_path / "missing.txt"
+    archived = tmp_path / "archived.txt"
+    missing.write_bytes(b"old results" * 10)
+    archived.write_bytes(b"previous archived")
+    scan_input_against_db(
+        str(source), cache, output_file=str(missing), output_archived=str(archived)
+    )
+    assert missing.read_text(encoding="utf-8") == "https://example.com/a\n"
+    assert archived.read_bytes() == b""
+
+
+def test_second_output_open_failure_preserves_first(tmp_path):
+    source = tmp_path / "urls.txt"
+    source.write_bytes(b"https://example.com/a\n")
+    cache = str(tmp_path / "cache.db")
+    open_db(cache).close()
+    missing = tmp_path / "missing.txt"
+    missing.write_bytes(b"previous missing")
+    with pytest.raises(OSError):
+        scan_input_against_db(
+            str(source), cache, output_file=str(missing), output_archived=str(tmp_path)
+        )
+    assert missing.read_bytes() == b"previous missing"
 
 
 def test_scan_rejects_hard_link_to_input(tmp_path):
