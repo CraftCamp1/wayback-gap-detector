@@ -24,10 +24,15 @@ flowchart TD
     OUTPUT --> ENSURE["ensure_archived_db"]
 
     subgraph FETCH["CDX fetch phase"]
-        ENSURE --> META{"meta check"}
+        ENSURE --> OPEN{"Cache file after handling --refresh"}
+        OPEN -- "absent or empty" --> INIT["Create cache tables"]
+        INIT --> META{"meta check"}
+        OPEN -- "nonempty" --> TABLES{"All required tables present?"}
+        TABLES -- "no" --> STOP["Stop without changing the DB\nsuggest another --cache"]
+        TABLES -- "yes" --> META
         META -- "match + complete" --> REUSE["Reuse cache\nno API calls"]
         META -- "mismatch" --> REFUSE["Stop without changing cache\nrequire --refresh or another --cache"]
-        META -- "new cache or explicit --refresh" --> REBUILD["Build DB"]
+        META -- "empty metadata" --> REBUILD["Build DB"]
         META -- "match + incomplete,\nno verified saved key" --> CHOOSE
         META -- "match + incomplete +\nverified saved key" --> SEQ
         REBUILD --> CHOOSE{"--fetch-mode sequential?"}
