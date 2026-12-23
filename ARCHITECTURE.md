@@ -120,6 +120,9 @@ must be fetched again because they may be incomplete.
 
 The CLI checks for file conflicts before setting up the cache or fetching CDX data. The scan checks again before opening the outputs so it also protects direct callers and catches paths that changed during the fetch.
 
+The CLI rechecks cache identity and completion in the same SQLite read
+transaction used for all matching batches, before opening output files.
+
 ### Rate limiting and retries
 
 Every CDX request goes through `_get_with_retries`, which sends it with
@@ -175,9 +178,6 @@ keeps the HTTP 200 rows itself, and the same URL comes back once per capture;
 the `archived` primary key keeps one key for each.
 
 ### Choosing sequential fetching
-
-The CLI rechecks cache identity and completion in the same SQLite read
-transaction used for all matching batches, before opening output files.
 
 The fetch mode is not part of cache identity. A completed matching cache is reused
 regardless of the selected mode. Switching to sequential fetching preserves stored

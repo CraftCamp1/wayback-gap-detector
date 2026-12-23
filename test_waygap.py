@@ -6791,22 +6791,27 @@ def test_cache_mismatch_profile_options(
     session.assert_not_called()
 
 
-@pytest.mark.parametrize("change", [{"target_url": "other.org/*"}, {"completed": "0"}])
-def test_matching_rechecks_cache_before_opening_output(tmp_path, change):
-    cache = str(tmp_path / "cache.db")
+@pytest.mark.parametrize(
+    "change",
+    [
+        "UPDATE meta SET v='other.org/*' WHERE k='target_url'",
+        "UPDATE meta SET v='0' WHERE k='completed'",
+        "DELETE FROM meta WHERE k='page_size'",
+        "DROP TABLE pages_done",
+    ],
+)
+def test_matching_rechecks_cache_before_opening_output(
+    tmp_path, completed_cache, change
+):
     urls = tmp_path / "urls.txt"
     urls.write_text("https://example.com/a\n", encoding="utf-8")
     output = tmp_path / "results.txt"
     output.write_text("previous\n", encoding="utf-8")
-    with contextlib.closing(open_db(cache)) as conn:
-        waygap.write_meta(
-            conn, {**waygap.expected_meta(TARGET, {}, None), "completed": "1"}
-        )
 
     def refresh_after_validation(*args, **kwargs):
         path = ensure_archived_db(*args, **kwargs)
-        with contextlib.closing(sqlite3.connect(path)) as conn:
-            waygap.write_meta(conn, change)
+        with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute(change)
         return path
 
     with (
@@ -6816,7 +6821,7 @@ def test_matching_rechecks_cache_before_opening_output(tmp_path, change):
                 "waygap",
                 TARGET,
                 "--cache",
-                cache,
+                str(completed_cache),
                 "--input",
                 str(urls),
                 "--output",
@@ -6827,3 +6832,30 @@ def test_matching_rechecks_cache_before_opening_output(tmp_path, change):
     ):
         assert waygap.main() == 1
     assert output.read_text(encoding="utf-8") == "previous\n"
+
+
+def test_matching_keeps_snapshot_across_batches(tmp_path, completed_cache):
+    urls = tmp_path / "urls.txt"
+    urls.write_text(f"{_P[0]}\n{_P[1]}\n", encoding="utf-8")
+    output = tmp_path / "results.txt"
+    lookup = waygap.batch_lookup_found
+    with contextlib.closing(sqlite3.connect(completed_cache)) as writer:
+        # WAL lets the writer commit while the scan holds its read transaction.
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+
+        def update_after_first_batch(conn, keys):
+            found = lookup(conn, keys)
+            if keys == [normalize_key(_P[0])]:
+                insert_urls(writer, [normalize_key(_P[1])])
+            return found
+
+        with patch("waygap.batch_lookup_found", side_effect=update_after_first_batch):
+            scan_input_against_db(
+                str(urls),
+                str(completed_cache),
+                output_file=str(output),
+                batch_size=1,
+                target_url=TARGET,
+            )
+        assert count_archived(writer) == 2
+    assert output.read_text(encoding="utf-8").splitlines() == [_P[1]]
