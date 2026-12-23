@@ -2673,7 +2673,10 @@ def test_overlapping_files_stop_before_fetch(
 def test_no_cache_ignores_overlapping_cache_path(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     Path("urls.txt").write_bytes(b"https://example.com/a\n")
-    open_db("cache.db").close()
+    with contextlib.closing(open_db("cache.db")) as conn:
+        waygap.write_meta(
+            conn, {**waygap.expected_meta(TARGET, {}, None), "completed": "1"}
+        )
     with (
         patch("sys.argv", ["waygap", TARGET, "--cache", "urls.txt", "--no-cache"]),
         patch("waygap.ensure_archived_db", return_value="cache.db"),
@@ -4788,6 +4791,9 @@ class TestUnparsableUrls(unittest.TestCase):
         conn = open_db(db_path)
         try:
             insert_urls(conn, [normalize_key("http://a.example/")])
+            waygap.write_meta(
+                conn, {**waygap.expected_meta(TARGET, {}, None), "completed": "1"}
+            )
         finally:
             conn.close()
         return db_path
@@ -6780,3 +6786,41 @@ def test_cache_mismatch_profile_options(
         in str(error.value)
     )
     session.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [{"target_url": "other.org/*"}, {"completed": "0"}])
+def test_matching_rechecks_cache_before_opening_output(tmp_path, change):
+    cache = str(tmp_path / "cache.db")
+    urls = tmp_path / "urls.txt"
+    urls.write_text("https://example.com/a\n", encoding="utf-8")
+    output = tmp_path / "results.txt"
+    output.write_text("previous\n", encoding="utf-8")
+    with contextlib.closing(open_db(cache)) as conn:
+        waygap.write_meta(
+            conn, {**waygap.expected_meta(TARGET, {}, None), "completed": "1"}
+        )
+
+    def refresh_after_validation(*args, **kwargs):
+        path = ensure_archived_db(*args, **kwargs)
+        with contextlib.closing(sqlite3.connect(path)) as conn:
+            waygap.write_meta(conn, change)
+        return path
+
+    with (
+        patch(
+            "sys.argv",
+            [
+                "waygap",
+                TARGET,
+                "--cache",
+                cache,
+                "--input",
+                str(urls),
+                "--output",
+                str(output),
+            ],
+        ),
+        patch("waygap.ensure_archived_db", side_effect=refresh_after_validation),
+    ):
+        assert waygap.main() == 1
+    assert output.read_text(encoding="utf-8") == "previous\n"

@@ -176,6 +176,9 @@ the `archived` primary key keeps one key for each.
 
 ### Choosing sequential fetching
 
+The CLI rechecks cache identity and completion in the same SQLite read
+transaction used for all matching batches, before opening output files.
+
 The fetch mode is not part of cache identity. A completed matching cache is reused
 regardless of the selected mode. Switching to sequential fetching preserves stored
 URLs and `pages_done`; only pagination reads those page checkpoints.

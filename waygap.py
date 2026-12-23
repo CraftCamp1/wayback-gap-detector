@@ -1771,6 +1771,8 @@ def scan_input_against_db(
     output_file: str | None = None,
     output_archived: str | None = None,
     batch_size: int = LOOKUP_BATCH_SIZE,
+    *,
+    target_url: str | None = None,
 ) -> tuple[int, int, int]:
     """Stream the input file against SQLite and write results incrementally.
 
@@ -1788,6 +1790,26 @@ def scan_input_against_db(
     conn = sqlite3.connect(db_path, timeout=30.0)
     conn.execute("PRAGMA query_only=ON;")
     try:
+        if target_url is not None:
+            # Pin the validated snapshot across all lookup batches.
+            conn.execute("BEGIN")
+            meta = read_meta(conn)
+            expected = expected_meta(target_url, key_opts or {}, None)
+            # Completed caches are independent of fetch page size.
+            expected.pop("page_size")
+            if (
+                meta.get("completed") != "1"
+                or archived_columns(conn) != {"key"}
+                or any(meta.get(k) != v for k, v in expected.items())
+                or (
+                    meta.get("mode") == "resumekey"
+                    and meta.get("resumekey_v") != RESUMEKEY_FETCH_VERSION
+                )
+            ):
+                raise CacheError(
+                    f"Cache changed before matching: {db_path}. Run again."
+                )
+
         total_lines = count_input_lines(input_file)
 
         out_f = None
@@ -2089,6 +2111,7 @@ examples:
             output_file=args.output_file,
             output_archived=args.output_archived,
             batch_size=args.batch_size,
+            target_url=args.target_url,
         )
 
         logger.info(f"Total input URLs: {total_count}")
