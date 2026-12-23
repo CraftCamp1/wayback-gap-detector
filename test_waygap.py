@@ -688,6 +688,26 @@ class TestCdxRateLimiter(unittest.TestCase):
     """Tests for the CDX request interval shared by all threads."""
 
     @patch("waygap.time.sleep")
+    @patch("waygap.time.monotonic", return_value=0.0)
+    def test_workers_waking_late_still_space_requests(self, clock, sleep):
+        limiter = _RateLimiter(2.5)
+        limiter.wait()
+        grants = []
+
+        def wake(seconds):
+            if sleep.call_count == 1:
+                # Run the second worker while the first is asleep.
+                limiter.wait()
+                grants.append(clock.return_value)
+            else:
+                clock.return_value = max(6.0, clock.return_value + seconds)
+
+        sleep.side_effect = wake
+        limiter.wait()
+        grants.append(clock.return_value)
+        self.assertEqual(grants, [6.0, 8.5])
+
+    @patch("waygap.time.sleep")
     @patch("waygap.time.monotonic")
     def test_wait_spaces_calls_by_interval(self, mock_monotonic, mock_sleep):
         limiter = _RateLimiter(3.0)
@@ -696,6 +716,7 @@ class TestCdxRateLimiter(unittest.TestCase):
         limiter.wait()
         mock_sleep.assert_not_called()
 
+        mock_monotonic.side_effect = [100.0, 103.0]
         limiter.wait()
         mock_sleep.assert_called_once_with(3.0)
 
@@ -716,11 +737,13 @@ class TestCdxRateLimiter(unittest.TestCase):
     def test_wait_after_pause_waits_for_the_pause(self, _monotonic, mock_sleep):
         limiter = _RateLimiter(3.0)
         limiter.pause(60.0)
+        _monotonic.side_effect = [100.0, 160.0]
         limiter.wait()
         mock_sleep.assert_called_once_with(60.0)
 
         mock_sleep.reset_mock()
         limiter = _RateLimiter(3.0)
+        _monotonic.side_effect = [100.0, 100.0, 100.0, 220.0]
         limiter.pause(120.0)
         limiter.pause(60.0)  # must not shorten the longer pause
         limiter.wait()
