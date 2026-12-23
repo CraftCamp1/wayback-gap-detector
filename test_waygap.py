@@ -28,6 +28,7 @@ import unittest
 import weakref
 import zlib
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from http.client import RemoteDisconnected
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -2708,6 +2709,30 @@ def test_interrupted_scan_preserves_both_outputs(tmp_path):
         )
     assert missing.read_bytes() == b"previous missing"
     assert archived.read_bytes() == b"previous archived"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+def test_scan_streams_to_fifo_during_matching(tmp_path):
+    source = tmp_path / "urls.txt"
+    source.write_bytes(b"https://example.com/a\nhttps://example.com/b\n")
+    cache = str(tmp_path / "cache.db")
+    open_db(cache).close()
+    fifo = tmp_path / "missing.fifo"
+    os.mkfifo(fifo)
+
+    def lookups():
+        yield set()
+        assert reader.read() == b"https://example.com/a\n"
+        yield set()
+
+    # Line buffering makes the first batch visible without filling the pipe.
+    with (
+        os.fdopen(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK), "rb") as reader,
+        patch("waygap.open", partial(open, buffering=1), create=True),
+        patch("waygap.batch_lookup_found", side_effect=lookups()),
+    ):
+        scan_input_against_db(str(source), cache, output_file=str(fifo), batch_size=1)
+        assert reader.read() == b"https://example.com/b\n"
 
 
 @pytest.mark.parametrize("free", [0, 30])
