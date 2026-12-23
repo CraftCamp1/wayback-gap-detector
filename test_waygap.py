@@ -12,6 +12,7 @@ import _thread
 import base64
 import concurrent.futures
 import contextlib
+import errno
 import gc
 import io
 import json
@@ -2707,6 +2708,33 @@ def test_interrupted_scan_preserves_both_outputs(tmp_path):
         )
     assert missing.read_bytes() == b"previous missing"
     assert archived.read_bytes() == b"previous archived"
+
+
+@pytest.mark.parametrize("free", [0, 30])
+def test_insufficient_space_preserves_both_outputs(tmp_path, free):
+    source = tmp_path / "urls.txt"
+    source.write_bytes(b"https://example.com/a\nhttps://example.com/b\n")
+    cache = str(tmp_path / "cache.db")
+    with contextlib.closing(open_db(cache)) as conn:
+        insert_urls(conn, [normalize_key("https://example.com/b")])
+    missing = tmp_path / "missing.txt"
+    archived = tmp_path / "archived.txt"
+    missing.write_bytes(b"old")
+    archived.write_bytes(b"prior")
+
+    # 30 bytes fits either result individually, but not both on the same drive.
+    with patch("waygap.shutil.disk_usage") as usage:
+        usage.return_value.free = free
+        with pytest.raises(OSError) as error:
+            scan_input_against_db(
+                str(source),
+                cache,
+                output_file=str(missing),
+                output_archived=str(archived),
+            )
+    assert error.value.errno == errno.ENOSPC
+    assert missing.read_bytes() == b"old"
+    assert archived.read_bytes() == b"prior"
 
 
 def test_successful_scan_replaces_existing_results(tmp_path):

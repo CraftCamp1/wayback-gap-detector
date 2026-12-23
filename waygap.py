@@ -1813,7 +1813,7 @@ def scan_input_against_db(
                     return dest
                 # Keep the original inode, permissions and links when publishing.
                 temp = files.enter_context(
-                    tempfile.TemporaryFile(mode="w+", encoding="utf-8", newline="")
+                    tempfile.TemporaryFile(mode="w+", encoding="utf-8")
                 )
                 staged.append((temp, dest))
                 return temp
@@ -1863,8 +1863,24 @@ def scan_input_against_db(
                             _flush()
                         bar.update(1)
                     _flush()
-            for temp, _ in staged:
+            # Flush both results before measuring free space. Truncating a sparse
+            # file or a shared extent may release less than its logical size.
+            required: dict[int, int] = {}
+            for temp, dest in staged:
                 temp.seek(0)
+                device = os.fstat(dest.fileno()).st_dev
+                required[device] = (
+                    required.get(device, 0) + os.fstat(temp.fileno()).st_size
+                )
+                if (
+                    required[device]
+                    > shutil.disk_usage(Path(dest.name).resolve().parent).free
+                ):
+                    raise OSError(
+                        errno.ENOSPC,
+                        "Not enough disk space to publish results",
+                        dest.name,
+                    )
             for temp, dest in staged:
                 dest.truncate(0)
                 shutil.copyfileobj(temp, dest)

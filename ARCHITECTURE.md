@@ -120,7 +120,7 @@ must be fetched again because they may be incomplete.
 
 The CLI checks for file conflicts before setting up the cache or fetching CDX data. The scan checks again before opening the outputs so it also protects direct callers and catches paths that changed during the fetch.
 
-Regular file results are staged on disk until matching succeeds. FIFOs and other special files receive results during matching.
+Regular file results are staged on disk until matching succeeds. Before truncating any output, the scan checks that each destination filesystem has free space for all its staged results. This check cannot reserve space against concurrent writes. FIFOs and other special files receive results during matching.
 
 ### Rate limiting and retries
 
