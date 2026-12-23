@@ -1865,9 +1865,10 @@ def scan_input_against_db(
                     _flush()
             # Flush both results before measuring free space. Truncating a sparse
             # file or a shared extent may release less than its logical size.
+            for temp, _ in staged:
+                temp.seek(0)
             required: dict[int, int] = {}
             for temp, dest in staged:
-                temp.seek(0)
                 device = os.fstat(dest.fileno()).st_dev
                 required[device] = (
                     required.get(device, 0) + os.fstat(temp.fileno()).st_size
