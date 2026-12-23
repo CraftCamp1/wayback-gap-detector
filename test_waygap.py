@@ -2778,14 +2778,18 @@ def test_insufficient_space_preserves_both_outputs(tmp_path, free):
     # 30 bytes fits either result individually, but not both on the same drive.
     with patch("waygap.shutil.disk_usage") as usage:
         usage.return_value.free = free
-        with pytest.raises(OSError) as error:
+        with pytest.raises(
+            waygap.OutputFileError, match="Not enough disk space"
+        ) as error:
             scan_input_against_db(
                 str(source),
                 cache,
                 output_file=str(missing),
                 output_archived=str(archived),
             )
-    assert error.value.errno == errno.ENOSPC
+    assert str(missing if free == 0 else archived) in str(error.value)
+    assert isinstance(error.value.__cause__, OSError)
+    assert error.value.__cause__.errno == errno.ENOSPC
     assert missing.read_bytes() == b"old"
     assert archived.read_bytes() == b"prior"
 

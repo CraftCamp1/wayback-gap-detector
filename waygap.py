@@ -1890,11 +1890,9 @@ def scan_input_against_db(
                     required[device]
                     > shutil.disk_usage(Path(dest.name).resolve().parent).free
                 ):
-                    raise OSError(
-                        errno.ENOSPC,
-                        "Not enough disk space to publish results",
-                        dest.name,
-                    )
+                    raise OutputFileError(
+                        f"Not enough disk space to publish results to {dest.name}"
+                    ) from OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), dest.name)
             for temp, dest in staged:
                 try:
                     dest.truncate(0)
