@@ -1693,6 +1693,9 @@ def _check_distinct_files(
         "--output-archived": output_archived,
         "--cache": cache_file,
     }
+    if cache_file:
+        # SQLite creates and deletes this file even in DELETE journal mode.
+        files["the --cache rollback journal"] = f"{Path(cache_file).resolve()}-journal"
     paths = [(flag, Path(path).resolve()) for flag, path in files.items() if path]
     for (left, path), (right, other) in combinations(paths, 2):
         try:
