@@ -52,7 +52,11 @@ flowchart TD
     SEQ_DONE --> SCAN
 
     subgraph CHECK["Matching phase (low memory)"]
-        SCAN --> BATCH["batch_lookup_found"]
+        SCAN --> SNAPSHOT["Begin SQLite read transaction"]
+        SNAPSHOT --> VALID{"Cache complete and compatible?"}
+        VALID -->|No| ABORT_SCAN["Stop before opening outputs"]
+        VALID -->|Yes| OPEN_OUTPUTS["Open output files"]
+        OPEN_OUTPUTS --> BATCH["batch_lookup_found"]
         BATCH --> W1["not_archived.txt"]
         BATCH --> W2["archived.txt\nonly with --output-archived"]
     end
@@ -110,12 +114,14 @@ must be fetched again because they may be incomplete.
 | Function | Description |
 |---|---|
 | `_cache_error` | Builds a `CacheError` with the failed SQLite database's path and recovery guidance |
+| `_check_cache_tables` | Checks that the required cache tables exist |
+| `_CacheValidation` | Evaluates cache identity and completion for both setup and matching |
 | `ensure_archived_db` | Determines reuse/resume/rebuild and builds the DB |
 | `_store_resumekey_rows` | Stores the keys of `fetch_resumekey_rows` rows and the key to resume the fetch from |
 | `check_output_writable` | Checks that an output file can be written |
 | `count_input_lines` | Counts nonblank input lines for the matching progress bar |
 | `_check_distinct_files` | Checks that the input, outputs and cache refer to separate files |
-| `scan_input_against_db` | Streams, keys, batch-queries, and incrementally writes the input |
+| `scan_input_against_db` | Rechecks the cache and matches input URLs in batches against the same read snapshot |
 | `main` | CLI entry point (argument parsing, `build_key_opts`, DB setup, matching, exit code) |
 
 The CLI checks for file conflicts before setting up the cache or fetching CDX data. The scan checks again before opening the outputs so it also protects direct callers and catches paths that changed during the fetch.
