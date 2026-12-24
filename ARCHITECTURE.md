@@ -121,7 +121,7 @@ The CLI rechecks cache identity and completion in the same SQLite read
 transaction used for all matching batches, before opening output files.
 
 For regular files, the CLI stages results on disk until matching succeeds
-so that an interrupted scan leaves existing results intact.
+so that an interruption during matching leaves existing results intact.
 
 ### Rate limiting and retries
 
