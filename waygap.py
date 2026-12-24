@@ -530,10 +530,7 @@ def expected_meta(
 
 
 def read_meta(conn: sqlite3.Connection) -> dict[str, str]:
-    try:
-        return {k: v for k, v in conn.execute("SELECT k, v FROM meta;")}
-    except sqlite3.Error:
-        return {}
+    return {k: v for k, v in conn.execute("SELECT k, v FROM meta;")}
 
 
 def write_meta(conn: sqlite3.Connection, values: dict[str, str]) -> None:
