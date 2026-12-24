@@ -1191,6 +1191,15 @@ def fetch_resumekey_rows(
         resume_key = new_key
 
 
+def _row_to_key(row: list, key_opts: dict[str, Any] | None) -> str | None:
+    if not isinstance(row, list) or not row:
+        return None
+    original = row[0]
+    if not isinstance(original, str) or not original.strip():
+        return None
+    return _try_normalize_key(original, key_opts, _CDX_ROW_CONTEXT)
+
+
 def _rows_to_keys(rows: Iterable[list], key_opts: dict[str, Any] | None) -> list[str]:
     """Convert CDX data rows (fl=original) into surt keys.
 
@@ -1200,13 +1209,9 @@ def _rows_to_keys(rows: Iterable[list], key_opts: dict[str, Any] | None) -> list
     """
     out: list[str] = []
     for row in rows:
-        if not isinstance(row, list) or not row:
-            continue
-        original = row[0]
-        if isinstance(original, str) and original.strip():
-            key = _try_normalize_key(original, key_opts, _CDX_ROW_CONTEXT)
-            if key is not None:
-                out.append(key)
+        key = _row_to_key(row, key_opts)
+        if key is not None:
+            out.append(key)
     return out
 
 
@@ -1367,12 +1372,9 @@ def _store_resumekey_rows(
             progress.on_response_end = end_response
             try:
                 for row in rows:
-                    if not isinstance(row, list) or not row:
-                        continue
-                    if isinstance(row[0], str) and row[0].strip():
-                        key = _try_normalize_key(row[0], key_opts, _CDX_ROW_CONTEXT)
-                        if key is not None:
-                            batch.append(key)
+                    key = _row_to_key(row, key_opts)
+                    if key is not None:
+                        batch.append(key)
                     if len(batch) >= INSERT_CHUNK_SIZE:
                         flush()
             finally:
