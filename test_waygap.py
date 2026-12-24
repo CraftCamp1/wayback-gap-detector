@@ -5173,7 +5173,7 @@ def test_cache_initialization_marks_incomplete_once(tmp_path, existing):
     """)
     conn.close()
 
-    # A failed metadata read looks the same as an empty table.
+    # Exercise initialization even if a stale timestamp is present.
     with (
         patch.object(waygap, "read_meta", return_value={}),
         patch.object(waygap, "get_num_pages", side_effect=KeyboardInterrupt),
@@ -5223,6 +5223,37 @@ def test_interrupted_cache_has_no_build_time(tmp_path, mode):
         meta = read_meta(conn)
     assert meta["completed"] == "0"
     assert "built_at" not in meta
+
+
+def test_failed_metadata_read_preserves_existing_cache(tmp_path):
+    cache = str(tmp_path / "cache.db")
+    conn = open_db(cache)
+    write_meta(conn, expected_meta(TARGET, {}, None))
+    conn.execute("INSERT INTO archived VALUES ('example.org/page')")
+    conn.execute("INSERT INTO pages_done VALUES (1)")
+    waygap.set_completed(conn)
+    original = read_meta(conn)
+
+    def deny_first_read(action, table, column, database, source):
+        if action == sqlite3.SQLITE_READ and table == "meta":
+            conn.set_authorizer(None)
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    conn.set_authorizer(deny_first_read)
+    with (
+        patch.object(waygap, "open_db", return_value=conn),
+        patch.object(waygap, "get_num_pages", side_effect=AssertionError) as fetch,
+        pytest.raises(CacheError),
+    ):
+        ensure_archived_db("https://other.example/", cache, workers=1)
+    fetch.assert_not_called()
+    with sqlite3.connect(cache) as saved:
+        assert read_meta(saved) == original
+        assert saved.execute("SELECT key FROM archived").fetchall() == [
+            ("example.org/page",)
+        ]
+        assert saved.execute("SELECT page FROM pages_done").fetchall() == [(1,)]
 
 
 def test_corrupt_cache_raises_contextual_cache_error(tmp_path):
