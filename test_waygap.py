@@ -5244,11 +5244,12 @@ def test_failed_metadata_read_preserves_existing_cache(tmp_path):
     with (
         patch.object(waygap, "open_db", return_value=conn),
         patch.object(waygap, "get_num_pages", side_effect=AssertionError) as fetch,
-        pytest.raises(CacheError),
+        pytest.raises(CacheError) as caught,
     ):
         ensure_archived_db("https://other.example/", cache, workers=1)
+    assert isinstance(caught.value.__cause__, sqlite3.Error)
     fetch.assert_not_called()
-    with sqlite3.connect(cache) as saved:
+    with contextlib.closing(sqlite3.connect(cache)) as saved:
         assert read_meta(saved) == original
         assert saved.execute("SELECT key FROM archived").fetchall() == [
             ("example.org/page",)
