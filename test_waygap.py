@@ -5150,6 +5150,37 @@ def test_cache_marked_incomplete_clears_build_time(tmp_path):
         conn.close()
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_cache_initialization_marks_incomplete_once(tmp_path, existing):
+    cache = str(tmp_path / "cache.db")
+    conn = open_db(cache)
+    if existing:
+        write_meta(conn, expected_meta(TARGET, {}, None))
+        waygap.set_completed(conn)
+    conn.executescript("""
+        CREATE TABLE completion_writes (value TEXT);
+        CREATE TRIGGER count_completion AFTER INSERT ON meta WHEN NEW.k = 'completed'
+        BEGIN INSERT INTO completion_writes VALUES (NEW.v); END;
+    """)
+    conn.close()
+
+    # A failed metadata read looks the same as an empty table.
+    with (
+        patch.object(waygap, "read_meta", return_value={}),
+        patch.object(waygap, "get_num_pages", side_effect=KeyboardInterrupt),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        ensure_archived_db(TARGET, cache, workers=1)
+
+    with sqlite3.connect(cache) as conn:
+        assert conn.execute("SELECT value FROM completion_writes").fetchall() == [
+            ("0",)
+        ]
+        meta = read_meta(conn)
+    assert meta["completed"] == "0"
+    assert "built_at" not in meta
+
+
 @pytest.mark.parametrize("mode", ["pagination", "fallback", "resume"])
 def test_interrupted_cache_has_no_build_time(tmp_path, mode):
     cache = str(tmp_path / "cache.db")

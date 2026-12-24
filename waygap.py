@@ -537,6 +537,8 @@ def write_meta(conn: sqlite3.Connection, values: dict[str, str]) -> None:
         conn.executemany(
             "INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?);", values.items()
         )
+        if values.get("completed") == "0":
+            conn.execute("DELETE FROM meta WHERE k='built_at';")
 
 
 def is_completed(conn: sqlite3.Connection) -> bool:
