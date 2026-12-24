@@ -1044,7 +1044,7 @@ class TestCdxRateLimit429(unittest.TestCase):
     @patch("waygap.time.sleep")
     @patch("requests.Session")
     def test_invalid_retry_after_is_ignored(self, mock_session_cls, mock_sleep):
-        for value in ("soon", "-5"):
+        for value in ("soon", "-5", "Fri, 31 Dec 99999 23:59:59 GMT"):
             with self.subTest(retry_after=value):
                 mock_session = mock_session_cls.return_value
                 mock_session.get.reset_mock()
@@ -1241,7 +1241,7 @@ class TestCdx5xxRetry(unittest.TestCase):
     def test_5xx_invalid_retry_after_uses_normal_wait(
         self, mock_session_cls, mock_sleep
     ):
-        for value in ("soon", "0"):
+        for value in ("soon", "0", "Fri, 31 Dec 99999 23:59:59 GMT"):
             with self.subTest(retry_after=value):
                 mock_sleep.reset_mock()
                 mock_session = mock_session_cls.return_value
