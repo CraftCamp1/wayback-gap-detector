@@ -40,10 +40,10 @@ flowchart TD
         CHOOSE -- "no" --> NUM{"get_num_pages\nshowNumPages"}
         NUM -- "page count available:\nresume from page checkpoints" --> PAR["fetch_page_rows × workers\n_fetch_pages_parallel"]
         NUM -- "HTTP 400 or 0 pages" --> SEQ["fetch_resumekey_rows\nsequential"]
-        PAR --> NORM["_rows_to_keys\n_try_normalize_key (surt)"]
+        PAR --> NORM["_rows_to_keys\n_row_to_key (surt)"]
         NORM --> INS["insert_urls"]
         INS --> DONE_PAGES["mark_page_done\nset_completed"]
-        SEQ --> STORE["_store_resumekey_rows\n_try_normalize_key + insert_urls"]
+        SEQ --> STORE["_store_resumekey_rows\n_row_to_key + insert_urls"]
         STORE -- "generator ended normally" --> SEQ_DONE["set_completed"]
     end
 
@@ -106,6 +106,7 @@ must be fetched again because they may be incomplete.
 | `get_num_pages` | Fetches the total page count via `showNumPages` |
 | `fetch_page_rows` | Fetches one page |
 | `fetch_resumekey_rows` | Generator for sequential resumeKey fetching |
+| `_row_to_key` | Validates and normalizes one CDX row for both fetch modes |
 | `_rows_to_keys` | Converts CDX rows into a list of surt keys |
 | `_fetch_pages_parallel` | Fetches the given pages in a thread pool, keeping only a bounded number of pages in flight (see [Stopping a pagination fetch](#stopping-a-pagination-fetch)) |
 
