@@ -1504,7 +1504,6 @@ def ensure_archived_db(
 
         if not params_match:
             write_meta(conn, {**expected, "completed": "0"})
-            set_completed(conn, False)
 
         # A stopped resumeKey fetch continues from its saved key without
         # asking showNumPages: if pagination had become available, its full
