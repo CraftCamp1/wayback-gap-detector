@@ -2697,7 +2697,10 @@ def test_overlapping_files_stop_before_fetch(
 def test_no_cache_ignores_overlapping_cache_path(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     Path("urls.txt").write_bytes(b"https://example.com/a\n")
-    open_db("cache.db").close()
+    with contextlib.closing(open_db("cache.db")) as conn:
+        waygap.write_meta(
+            conn, {**waygap.expected_meta(TARGET, {}, None), "completed": "1"}
+        )
     with (
         patch("sys.argv", ["waygap", TARGET, "--cache", "urls.txt", "--no-cache"]),
         patch("waygap.ensure_archived_db", return_value="cache.db"),
@@ -2900,6 +2903,9 @@ def test_main_case_only_new_files_stop_before_fetch(
     urls = b"https://example.com/a\nhttps://example.com/b\n"
     Path("urls.txt").write_bytes(urls)
     with contextlib.closing(open_db("cache.db")) as conn:
+        waygap.write_meta(
+            conn, {**waygap.expected_meta(TARGET, {}, None), "completed": "1"}
+        )
         insert_urls(conn, [normalize_key("https://example.com/b")])
 
     with (
@@ -4950,6 +4956,9 @@ class TestUnparsableUrls(unittest.TestCase):
         conn = open_db(db_path)
         try:
             insert_urls(conn, [normalize_key("http://a.example/")])
+            waygap.write_meta(
+                conn, {**waygap.expected_meta(TARGET, {}, None), "completed": "1"}
+            )
         finally:
             conn.close()
         return db_path
@@ -6942,3 +6951,73 @@ def test_cache_mismatch_profile_options(
         in str(error.value)
     )
     session.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "UPDATE meta SET v='other.org/*' WHERE k='target_url'",
+        "UPDATE meta SET v='0' WHERE k='completed'",
+        "DELETE FROM meta WHERE k='page_size'",
+        "DROP TABLE pages_done",
+    ],
+)
+def test_matching_rechecks_cache_before_opening_output(
+    tmp_path, completed_cache, change
+):
+    urls = tmp_path / "urls.txt"
+    urls.write_text("https://example.com/a\n", encoding="utf-8")
+    output = tmp_path / "results.txt"
+    output.write_text("previous\n", encoding="utf-8")
+
+    def refresh_after_validation(*args, **kwargs):
+        path = ensure_archived_db(*args, **kwargs)
+        with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute(change)
+        return path
+
+    with (
+        patch(
+            "sys.argv",
+            [
+                "waygap",
+                TARGET,
+                "--cache",
+                str(completed_cache),
+                "--input",
+                str(urls),
+                "--output",
+                str(output),
+            ],
+        ),
+        patch("waygap.ensure_archived_db", side_effect=refresh_after_validation),
+    ):
+        assert waygap.main() == 1
+    assert output.read_text(encoding="utf-8") == "previous\n"
+
+
+def test_matching_keeps_snapshot_across_batches(tmp_path, completed_cache):
+    urls = tmp_path / "urls.txt"
+    urls.write_text(f"{_P[0]}\n{_P[1]}\n", encoding="utf-8")
+    output = tmp_path / "results.txt"
+    lookup = waygap.batch_lookup_found
+    with contextlib.closing(sqlite3.connect(completed_cache)) as writer:
+        # WAL lets the writer commit while the scan holds its read transaction.
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+
+        def update_after_first_batch(conn, keys):
+            found = lookup(conn, keys)
+            if keys == [normalize_key(_P[0])]:
+                insert_urls(writer, [normalize_key(_P[1])])
+            return found
+
+        with patch("waygap.batch_lookup_found", side_effect=update_after_first_batch):
+            scan_input_against_db(
+                str(urls),
+                str(completed_cache),
+                output_file=str(output),
+                batch_size=1,
+                target_url=TARGET,
+            )
+        assert count_archived(writer) == 2
+    assert output.read_text(encoding="utf-8").splitlines() == [_P[1]]

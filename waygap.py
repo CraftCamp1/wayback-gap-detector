@@ -440,6 +440,21 @@ def _cache_error(
     return cache_error
 
 
+def _check_cache_tables(conn: sqlite3.Connection, path: str) -> None:
+    tables = {
+        row[0]
+        for row in conn.execute(
+            "SELECT lower(name) FROM sqlite_master WHERE type='table'"
+        )
+    }
+    missing = {"meta", "archived", "pages_done"} - tables
+    if missing:
+        raise CacheError(
+            f"Cannot use {path} as a cache: missing required tables "
+            f"({', '.join(sorted(missing))}). Use a different --cache path."
+        )
+
+
 def open_db(path: str) -> sqlite3.Connection:
     """Open (and create if needed) the cache database.
 
@@ -457,18 +472,7 @@ def open_db(path: str) -> sqlite3.Connection:
             # page_size only takes effect for a new database before any tables exist.
             conn.execute("PRAGMA page_size=4096;")
         else:
-            tables = {
-                row[0]
-                for row in conn.execute(
-                    "SELECT lower(name) FROM sqlite_master WHERE type='table'"
-                )
-            }
-            missing = {"meta", "archived", "pages_done"} - tables
-            if missing:
-                raise CacheError(
-                    f"Cannot use {path} as a cache: missing required tables "
-                    f"({', '.join(sorted(missing))}). Use a different --cache path."
-                )
+            _check_cache_tables(conn, path)
         conn.execute("PRAGMA journal_mode=DELETE;")
         conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA temp_store=MEMORY;")
@@ -1399,6 +1403,34 @@ def _set_resumekey_completed(
         raise _cache_error(cache_file, error, saved_key) from error
 
 
+class _CacheValidation:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        target_url: str,
+        key_opts: dict[str, Any] | None,
+        page_size: int | None,
+    ) -> None:
+        meta = read_meta(conn)
+        expected = expected_meta(target_url, key_opts or {}, page_size)
+        self.columns_ok = archived_columns(conn) == {"key"}
+        completed = self.columns_ok and is_completed(conn)
+        legacy_resumekey = (
+            meta.get("mode") == "resumekey"
+            and meta.get("resumekey_v") != RESUMEKEY_FETCH_VERSION
+        )
+        # The stored page size is required, but only matters for continuing a fetch.
+        if completed and not legacy_resumekey and meta.get("page_size") is not None:
+            expected["page_size"] = meta["page_size"]
+        self.meta = meta
+        self.expected = expected
+        self.params_match = self.columns_ok and all(
+            meta.get(k) == v for k, v in expected.items()
+        )
+        self.reusable = self.params_match and completed and not legacy_resumekey
+        self.refetch_legacy = self.params_match and completed and legacy_resumekey
+
+
 def ensure_archived_db(
     target_url: str,
     cache_file: str,
@@ -1427,56 +1459,45 @@ def ensure_archived_db(
         logger.info(f"Removing existing cache (--refresh): {cache_file}")
         os.remove(cache_file)
 
-    expected = expected_meta(target_url, key_opts or {}, page_size)
     conn = open_db(cache_file)
     try:
-        meta = read_meta(conn)
-        columns_ok = archived_columns(conn) == {"key"}
-        completed = columns_ok and is_completed(conn)
-        legacy_resumekey = (
-            meta.get("mode") == "resumekey"
-            and meta.get("resumekey_v") != RESUMEKEY_FETCH_VERSION
-        )
-        if completed and not legacy_resumekey and meta.get("page_size") is not None:
-            expected["page_size"] = meta["page_size"]
-        params_match = columns_ok and all(meta.get(k) == v for k, v in expected.items())
-
-        if params_match and completed:
-            if legacy_resumekey:
-                # Completed by an earlier version, which could mark an
-                # incomplete resumeKey fetch as completed.
-                logger.warning(
-                    f"{cache_file} was completed by an earlier version in "
-                    "resumeKey mode and may be missing rows; fetching again"
-                )
-                set_completed(conn, False)
-            else:
-                try:
-                    built_at = datetime.fromisoformat(meta.get("built_at", ""))
-                    if built_at.utcoffset() is None:
-                        built_at = None
-                except (TypeError, ValueError):
+        cache = _CacheValidation(conn, target_url, key_opts, page_size)
+        meta = cache.meta
+        expected = cache.expected
+        if cache.reusable:
+            try:
+                built_at = datetime.fromisoformat(meta.get("built_at", ""))
+                if built_at.utcoffset() is None:
                     built_at = None
-                build_time = (
-                    built_at.astimezone(UTC).isoformat()
-                    if built_at is not None
-                    else "unknown"
-                )
-                refresh_hint = (
-                    " Use --refresh to fetch newer archives."
-                    if built_at is None
-                    or datetime.now(UTC) - built_at >= CACHE_AGE_WARNING
-                    else ""
-                )
-                logger.info(
-                    f"Reusing completed cache: {cache_file} "
-                    f"({count_archived(conn)} URLs; built at: {build_time})."
-                    f"{refresh_hint}"
-                )
-                return cache_file
+            except (TypeError, ValueError):
+                built_at = None
+            build_time = (
+                built_at.astimezone(UTC).isoformat()
+                if built_at is not None
+                else "unknown"
+            )
+            refresh_hint = (
+                " Use --refresh to fetch newer archives."
+                if built_at is None or datetime.now(UTC) - built_at >= CACHE_AGE_WARNING
+                else ""
+            )
+            logger.info(
+                f"Reusing completed cache: {cache_file} "
+                f"({count_archived(conn)} URLs; built at: {build_time})."
+                f"{refresh_hint}"
+            )
+            return cache_file
 
-        if not params_match and (meta or not columns_ok):
-            format_matches = columns_ok and all(
+        if cache.refetch_legacy:
+            # Earlier versions could mark an incomplete resumeKey fetch as completed.
+            logger.warning(
+                f"{cache_file} was completed by an earlier version in "
+                "resumeKey mode and may be missing rows; fetching again"
+            )
+            set_completed(conn, False)
+
+        if not cache.params_match and (meta or not cache.columns_ok):
+            format_matches = cache.columns_ok and all(
                 meta.get(k) == expected[k] for k in ("schema_v", "filter", "fl")
             )
             if not format_matches:
@@ -1502,7 +1523,7 @@ def ensure_archived_db(
                 "Use --refresh to replace it, or --cache to choose another file."
             )
 
-        if not params_match:
+        if not cache.params_match:
             write_meta(conn, {**expected, "completed": "0"})
             set_completed(conn, False)
 
@@ -1512,7 +1533,7 @@ def ensure_archived_db(
         # version is trusted; caches it completed have returned above.
         saved_key = meta.get("resume_key")
         if (
-            params_match
+            cache.params_match
             and meta.get("mode") == "resumekey"
             and meta.get("resumekey_v") == RESUMEKEY_FETCH_VERSION
             and saved_key
@@ -1767,6 +1788,8 @@ def scan_input_against_db(
     output_file: str | None = None,
     output_archived: str | None = None,
     batch_size: int = LOOKUP_BATCH_SIZE,
+    *,
+    target_url: str | None = None,
 ) -> tuple[int, int, int]:
     """Stream the input file against SQLite and write results incrementally.
 
@@ -1785,6 +1808,15 @@ def scan_input_against_db(
     conn.execute("PRAGMA query_only=ON;")
     recovery_message: str | None = None
     try:
+        if target_url is not None:
+            # Pin the validated snapshot across all lookup batches.
+            conn.execute("BEGIN")
+            _check_cache_tables(conn, db_path)
+            if not _CacheValidation(conn, target_url, key_opts, None).reusable:
+                raise CacheError(
+                    f"Cache changed before matching: {db_path}. Run again."
+                )
+
         total_lines = count_input_lines(input_file)
 
         with ExitStack() as files:
@@ -2135,6 +2167,7 @@ examples:
             output_file=args.output_file,
             output_archived=args.output_archived,
             batch_size=args.batch_size,
+            target_url=args.target_url,
         )
 
         logger.info(f"Total input URLs: {total_count}")
