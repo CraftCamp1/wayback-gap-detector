@@ -541,6 +541,8 @@ def write_meta(conn: sqlite3.Connection, values: dict[str, str]) -> None:
         conn.executemany(
             "INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?);", values.items()
         )
+        if values.get("completed") == "0":
+            conn.execute("DELETE FROM meta WHERE k='built_at';")
 
 
 def is_completed(conn: sqlite3.Connection) -> bool:
@@ -1527,7 +1529,6 @@ def ensure_archived_db(
 
         if not cache.params_match:
             write_meta(conn, {**expected, "completed": "0"})
-            set_completed(conn, False)
 
         # A stopped resumeKey fetch continues from its saved key without
         # asking showNumPages: if pagination had become available, its full
