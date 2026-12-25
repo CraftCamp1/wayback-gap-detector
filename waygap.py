@@ -1695,7 +1695,14 @@ def _check_distinct_files(
     }
     if cache_file:
         # SQLite creates and deletes this file even in DELETE journal mode.
-        files["the --cache rollback journal"] = f"{Path(cache_file).resolve()}-journal"
+        # Windows SQLite appends the suffix before expanding 8.3 filenames.
+        # On POSIX it follows cache symlinks before naming the journal.
+        cache_path = (
+            os.path.abspath(cache_file)
+            if sys.platform == "win32"
+            else Path(cache_file).resolve()
+        )
+        files["the --cache rollback journal"] = f"{cache_path}-journal"
     paths = [(flag, Path(path).resolve()) for flag, path in files.items() if path]
     for (left, path), (right, other) in combinations(paths, 2):
         try:
