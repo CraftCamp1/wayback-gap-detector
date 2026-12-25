@@ -2727,6 +2727,40 @@ def test_windows_short_cache_name_keeps_its_own_journal(tmp_path, monkeypatch):
     waygap._check_distinct_files("archived_cdx.db-journal", None, None, str(short))
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows filename normalization")
+@pytest.mark.parametrize("cache", ["cache.db.", "cache.db "], ids=["dot", "space"])
+def test_windows_cache_journal_trims_trailing_dot_or_space(
+    tmp_path, monkeypatch, cache
+):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(
+        InputFileError, match="--input and the --cache rollback journal"
+    ):
+        waygap._check_distinct_files("cache.db-journal", None, None, cache)
+    waygap._check_distinct_files(f"{cache}-journal", None, None, cache)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX cache symlink resolution")
+@pytest.mark.parametrize(
+    ("refresh", "conflict", "safe"),
+    [
+        (False, "real.db-journal", "cache.db-journal"),
+        (True, "cache.db-journal", "real.db-journal"),
+    ],
+)
+def test_cache_symlink_journal_with_and_without_refresh(
+    tmp_path, monkeypatch, refresh, conflict, safe
+):
+    monkeypatch.chdir(tmp_path)
+    Path("real.db").touch()
+    Path("cache.db").symlink_to("real.db")
+    with pytest.raises(
+        InputFileError, match="--input and the --cache rollback journal"
+    ):
+        waygap._check_distinct_files(conflict, None, None, "cache.db", refresh=refresh)
+    waygap._check_distinct_files(safe, None, None, "cache.db", refresh=refresh)
+
+
 def test_no_cache_ignores_overlapping_cache_path(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     Path("urls.txt").write_bytes(b"https://example.com/a\n")

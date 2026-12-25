@@ -1697,10 +1697,13 @@ def _check_distinct_files(
     }
     if cache_file:
         # SQLite creates and deletes this file even in DELETE journal mode.
-        # Windows preserves 8.3 names. POSIX follows cache symlinks unless
-        # --refresh removes the existing cache before SQLite opens it.
-        cache_path = cache_file
-        if sys.platform != "win32" and not (refresh and os.path.exists(cache_file)):
+        # Windows trims trailing dots and spaces but preserves 8.3 names.
+        # POSIX follows cache symlinks unless --refresh removes them first.
+        if sys.platform == "win32":
+            cache_path = os.path.abspath(cache_file)
+        elif refresh and os.path.exists(cache_file):
+            cache_path = cache_file
+        else:
             cache_path = str(Path(cache_file).resolve())
         files["the --cache rollback journal"] = f"{cache_path}-journal"
     paths = [(flag, Path(path).resolve()) for flag, path in files.items() if path]
