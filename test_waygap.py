@@ -3390,6 +3390,23 @@ class TestMainInputValidation(unittest.TestCase):
         self.assertIn("Permission denied", "\n".join(logs.output))
 
 
+@pytest.mark.parametrize("option", ["--output", "--output-archived"])
+def test_empty_output_path_stops_before_fetch(tmp_path, monkeypatch, capsys, option):
+    monkeypatch.chdir(tmp_path)
+    Path("urls.txt").write_text("https://example.com/a\n", encoding="utf-8")
+    with (
+        patch("sys.argv", ["waygap", TARGET, "--refresh", option, ""]),
+        patch(
+            "waygap.ensure_archived_db", side_effect=AssertionError("fetch started")
+        ) as fetch,
+        pytest.raises(SystemExit) as error,
+    ):
+        main()
+    assert error.value.code == 2
+    assert f"{option}: output path cannot be empty" in capsys.readouterr().err
+    fetch.assert_not_called()
+
+
 class TestMainOutputFileChecks(unittest.TestCase):
     def _run(self, *extra: str) -> tuple[int, MagicMock, str]:
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))

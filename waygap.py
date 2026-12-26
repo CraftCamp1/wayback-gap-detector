@@ -2024,6 +2024,12 @@ def scan_input_against_db(
         conn.close()
 
 
+def _output_path(value: str) -> str:
+    if value == "":
+        raise argparse.ArgumentTypeError("output path cannot be empty")
+    return value
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         # Without this, Python 3.14+ names the program after how it was launched,
@@ -2096,6 +2102,7 @@ examples:
     parser.add_argument(
         "--output",
         dest="output_file",
+        type=_output_path,
         default=OUTPUT_FILE,
         help=f"path to the output file (default: {OUTPUT_FILE})",
     )
@@ -2124,6 +2131,7 @@ examples:
     parser.add_argument(
         "--output-archived",
         dest="output_archived",
+        type=_output_path,
         nargs="?",
         const=ARCHIVED_FILE,
         default=None,
