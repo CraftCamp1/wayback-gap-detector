@@ -594,12 +594,13 @@ def count_archived(conn: sqlite3.Connection) -> int:
 
 def batch_lookup_found(conn: sqlite3.Connection, keys: list[str]) -> set[str]:
     found: set[str] = set()
-    for i in range(0, len(keys), 999):
-        chunk = keys[i : i + 999]
+    unique = list(dict.fromkeys(keys))
+    for i in range(0, len(unique), 999):
+        chunk = unique[i : i + 999]
         placeholders = ",".join("?" * len(chunk))
         rows = conn.execute(
             f"SELECT key FROM archived WHERE key IN ({placeholders});", chunk
-        ).fetchall()
+        )
         found.update(r[0] for r in rows)
     return found
 
